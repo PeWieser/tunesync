@@ -69,6 +69,7 @@ class DownloadsActivityDialog(QDialog):
         self.summary_lbl.setText(
             f"Aktive Hintergrund-Downloads: {active}  •  Gesamt in Liste: {len(jobs)}"
         )
+        self.table.clearContents()
         self.table.setRowCount(len(jobs))
         status_labels = {
             "queued": "⏳ Warteschlange",
@@ -78,12 +79,14 @@ class DownloadsActivityDialog(QDialog):
             "cancelled": "🚫 Abgebrochen",
         }
         for r, job in enumerate(jobs):
+            self.table.setRowHeight(r, 34)
             self.table.setItem(r, 0, QTableWidgetItem(job.title))
             self.table.setItem(r, 1, QTableWidgetItem(job.podcast_title))
             self.table.setItem(r, 2, QTableWidgetItem(status_labels.get(job.status, job.status)))
 
-            bar = QProgressBar()
-            bar.setMaximumHeight(16)
+            bar = QProgressBar(self.table)
+            bar.setMaximumHeight(18)
+            bar.setTextVisible(True)
             if job.status == "finished":
                 bar.setRange(0, 100)
                 bar.setValue(100)
@@ -94,14 +97,14 @@ class DownloadsActivityDialog(QDialog):
                 bar.setValue(pct)
                 bar.setFormat(f"{pct}% ({_mb(job.bytes_done)} / {_mb(job.bytes_total)})")
             elif job.status == "downloading":
-                bar.setRange(0, 0)  # Unbestimmter Ladebalken falls Server keine Content-Length sendet
+                bar.setRange(0, 0)
             else:
                 bar.setRange(0, 100)
                 bar.setValue(0)
             self.table.setCellWidget(r, 3, bar)
 
             if job.status in ("queued", "downloading"):
-                btn_cancel = QPushButton("Abbrechen")
+                btn_cancel = QPushButton("Abbrechen", self.table)
                 btn_cancel.clicked.connect(lambda _c=False, eid=job.episode_id: self.dl_mgr.cancel(eid))
                 self.table.setCellWidget(r, 4, btn_cancel)
             else:

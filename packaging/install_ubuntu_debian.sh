@@ -20,7 +20,9 @@ sudo apt-get install -y \
   libimobiledevice-utils \
   ifuse \
   fuse3 \
-  rsync
+  rsync \
+  ffmpeg \
+  cdparanoia
 
 # Optional python3-gpod für klassische iPods (falls in den Paketquellen der Ubuntu-Version enthalten)
 sudo apt-get install -y libgpod4 libgpod-common python3-gpod 2>/dev/null || \

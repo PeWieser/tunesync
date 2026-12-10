@@ -132,7 +132,7 @@ class BackgroundDownloadManager(QObject):
 
     @property
     def active_count(self) -> int:
-        return len(self._workers) + len(self._queue)
+        return sum(1 for j in self._jobs.values() if j.status in ("downloading", "queued"))
 
     def overall_progress_percent(self) -> int:
         active = [j for j in self._jobs.values() if j.status in ("downloading", "queued")]

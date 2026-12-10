@@ -7,7 +7,7 @@ set -euo pipefail
 SRC_ROOT="${PROJECT_ROOT}"
 BUILD_ROOT="/tmp/tunesync-build/builds/deb_pkg"
 OUT_DIR="/tmp/tunesync-build/builds/dist"
-VERSION="1.1.0"
+VERSION="1.2.0"
 PKG_NAME="tunesync_${VERSION}_all"
 
 rm -rf "${BUILD_ROOT}"
@@ -49,7 +49,7 @@ Section: sound
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.10), python3-pyqt6, python3-feedparser, python3-mutagen, python3-requests, usbmuxd, libimobiledevice-utils, ifuse, rsync
-Recommends: python3-pyqt6.qtmultimedia, gstreamer1.0-plugins-good, libgpod4, python3-gpod
+Recommends: python3-pyqt6.qtmultimedia, gstreamer1.0-plugins-good, ffmpeg, mpv, cdparanoia, libgpod4, python3-gpod
 Maintainer: TuneSync Linux Project <noreply@localhost>
 Description: Native iTunes-style Media, Podcast & Apple Device Sync for Linux
  Grafische Medienverwaltung im iTunes-Stil unter Linux mit vollständigem

@@ -145,6 +145,27 @@ class DeviceSummaryPanel(QWidget):
         self.auto_sync_chk.setChecked(True)
         ov_layout.addWidget(self.auto_sync_chk)
 
+        self.two_way_sync_chk = QCheckBox(
+            "🔄 Zwei-Wege-Status-Sync aktivieren: Gehört-Status, Fortschritt, Zähler && Wertungen vom Gerät zurück nach TuneSync übernehmen"
+        )
+        self.two_way_sync_chk.setChecked(True)
+        self.two_way_sync_chk.setStyleSheet("font-weight: 600; color: #0055b3;")
+        ov_layout.addWidget(self.two_way_sync_chk)
+
+        conv_row = QHBoxLayout()
+        self.transcode_chk = QCheckBox(
+            "On-the-fly Audio-Konvertierung (FLAC / OGG / WAV → MP3 via FFmpeg für maximale iPod/iOS-Kompatibilität)"
+        )
+        self.transcode_bitrate_combo = QComboBox()
+        self.transcode_bitrate_combo.addItem("128 kbps", 128)
+        self.transcode_bitrate_combo.addItem("192 kbps (Standard)", 192)
+        self.transcode_bitrate_combo.addItem("256 kbps (Hoch)", 256)
+        self.transcode_bitrate_combo.addItem("320 kbps (Maximal)", 320)
+        self.transcode_bitrate_combo.setCurrentIndex(1)
+        conv_row.addWidget(self.transcode_chk, 1)
+        conv_row.addWidget(self.transcode_bitrate_combo)
+        ov_layout.addLayout(conv_row)
+
         app_row = QHBoxLayout()
         app_row.addWidget(QLabel("<b>Ziel-App auf iPhone/iPad (AFC Dateifreigabe ohne Jailbreak):</b>"))
         self.target_app_combo = QComboBox()
@@ -154,10 +175,11 @@ class DeviceSummaryPanel(QWidget):
         ov_layout.addLayout(app_row)
 
         explain = QLabel(
-            "Hinweis zur Apple-Architektur unter Linux:\n"
-            "• Klassische iPods (Classic, Nano, Mini) werden direkt über libgpod in die native iPod-Datenbank geschrieben.\n"
-            "• Moderne iPhones & iPads (iOS 17/18+) synchronisieren Musik, M3U8-Playlists und Podcasts ohne Jailbreak "
-            "direkt über Apples offizielles USB-Protokoll (libimobiledevice / ifuse) in Player wie VLC, foobar2000 oder BookPlayer."
+            "Hinweis zur Apple-Architektur & Zwei-Wege-Sync unter Linux:\n"
+            "• Klassische iPods (Classic, Nano, Mini) lesen/schreiben Zähler, Sterne & Podcast-Positionen direkt über libgpod.\n"
+            "• Moderne iPhones & iPads synchronisieren über VLC / foobar2000 / BookPlayer. Beim Zwei-Wege-Sync wertet TuneSync "
+            "die App-Datenbank (z. B. VLC MediaLibrary.sqlite / .tunesync_state.json) aus UND markiert auf dem iPhone gelöschte "
+            "Podcast-Folgen automatisch in TuneSync als 'Gespielt'."
         )
         explain.setWordWrap(True)
         explain.setStyleSheet("background: #f2f4f8; padding: 10px; border-radius: 6px; color: #3a3a3c;")
@@ -226,19 +248,25 @@ class DeviceSummaryPanel(QWidget):
         pod_layout.addWidget(self.podcasts_list, 1)
         self.tabs.addTab(pod_tab, "Podcasts")
 
-        # Tab 4: Lokale Backups & Sync-Historie
+        # Tab 4: Lokale Backups, Wiederherstellung, DCIM-Fotos & Sync-Historie
         bak_tab = QWidget()
         bak_layout = QVBoxLayout(bak_tab)
         bak_btn_row = QHBoxLayout()
-        bak_btn = QPushButton("Vollständiges lokales iPhone/iPad-Backup erstellen (idevicebackup2)...")
-        bak_btn.clicked.connect(self._run_backup)
-        bak_btn_row.addWidget(bak_btn)
+        self.bak_create_btn = QPushButton("💾 Backup erstellen (idevicebackup2)…")
+        self.bak_create_btn.clicked.connect(self._run_backup)
+        self.bak_restore_btn = QPushButton("♻️ Backup wiederherstellen…")
+        self.bak_restore_btn.clicked.connect(self._run_restore_backup)
+        self.dcim_import_btn = QPushButton("📷 Kamera-Fotos && Videos importieren (DCIM)…")
+        self.dcim_import_btn.clicked.connect(self._run_dcim_import)
+        bak_btn_row.addWidget(self.bak_create_btn)
+        bak_btn_row.addWidget(self.bak_restore_btn)
+        bak_btn_row.addWidget(self.dcim_import_btn)
         bak_btn_row.addStretch()
         bak_layout.addLayout(bak_btn_row)
-        bak_layout.addWidget(QLabel("Letzte Synchronisierungen:"))
+        bak_layout.addWidget(QLabel("Letzte Synchronisierungen (inkl. Zwei-Wege-Status-Rückmeldungen):"))
         self.logs_list = QListWidget()
         bak_layout.addWidget(self.logs_list, 1)
-        self.tabs.addTab(bak_tab, "Backups && Verlauf")
+        self.tabs.addTab(bak_tab, "Backups, Fotos && Verlauf")
 
         # Untere Aktionszeile ("Anwenden" wie in iTunes rechts unten)
         bottom_row = QHBoxLayout()
@@ -318,11 +346,19 @@ class DeviceSummaryPanel(QWidget):
             self.podcast_mode_combo.setCurrentIndex(idx_pm)
         self.remove_played_on_sync_chk.setChecked(bool(profile.get("remove_played_podcasts_on_sync", 1)))
 
-        # Playlists laden
+        self.two_way_sync_chk.setChecked(bool(profile.get("two_way_status_sync", 1)))
+        default_conv = 1 if device.device_class == "ipod_classic" else 0
+        self.transcode_chk.setChecked(bool(profile.get("transcode_for_device", default_conv)))
+        idx_br = self.transcode_bitrate_combo.findData(int(profile.get("transcode_bitrate_kbps") or 192))
+        if idx_br >= 0:
+            self.transcode_bitrate_combo.setCurrentIndex(idx_br)
+
+        # Playlists laden (inkl. Intelligenter Wiedergabelisten ⚡)
         sel_pls = set(json.loads(profile.get("selected_playlists_json") or "[]"))
         self.playlist_list.clear()
         for pl in self.db.list_playlists():
-            item = QListWidgetItem(f"{pl['name']} ({pl['track_count']} Titel)")
+            prefix = "⚙️ " if pl.get("is_smart") else "🎵 "
+            item = QListWidgetItem(f"{prefix}{pl['name']} ({pl['track_count']} Titel)")
             item.setData(Qt.ItemDataRole.UserRole, int(pl["id"]))
             item.setCheckState(Qt.CheckState.Checked if int(pl["id"]) in sel_pls else Qt.CheckState.Unchecked)
             self.playlist_list.addItem(item)
@@ -371,6 +407,9 @@ class DeviceSummaryPanel(QWidget):
                 "sync_podcasts_mode": str(self.podcast_mode_combo.currentData()),
                 "selected_podcasts": sel_pods,
                 "remove_played_podcasts_on_sync": self.remove_played_on_sync_chk.isChecked(),
+                "two_way_status_sync": self.two_way_sync_chk.isChecked(),
+                "transcode_for_device": self.transcode_chk.isChecked(),
+                "transcode_bitrate_kbps": int(self.transcode_bitrate_combo.currentData() or 192),
             }
         )
         self.sync_status_lbl.setText("Sync-Einstellungen gespeichert.")
@@ -418,3 +457,36 @@ class DeviceSummaryPanel(QWidget):
             QMessageBox.information(self, "Backup abgeschlossen", msg)
         else:
             QMessageBox.warning(self, "Backup fehlgeschlagen", msg)
+
+    def _run_restore_backup(self) -> None:
+        if not self._device:
+            return
+        src = QFileDialog.getExistingDirectory(self, "Vorhandenen iOS-Backup-Ordner zur Wiederherstellung auswählen", str(Path.home()))
+        if not src:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Backup wiederherstellen",
+            f"Möchtest du das Backup aus '{src}' wirklich auf '{self._device.name}' wiederherstellen?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        ok, msg = self.sync_mgr.restore_ios_backup(self._device.udid, src)
+        if ok:
+            QMessageBox.information(self, "Backup wiederhergestellt", msg)
+        else:
+            QMessageBox.warning(self, "Wiederherstellung fehlgeschlagen", msg)
+
+    def _run_dcim_import(self) -> None:
+        if not self._device:
+            return
+        dest = QFileDialog.getExistingDirectory(self, "Zielordner für Kamera-Fotos & Videos (DCIM) auswählen", str(Path.home() / "Bilder"))
+        if not dest:
+            return
+        ok, count, msg = self.sync_mgr.import_dcim_photos(self._device, dest)
+        if ok:
+            self.sync_status_lbl.setText(msg)
+            QMessageBox.information(self, "DCIM Foto-/Video-Import", msg)
+        else:
+            QMessageBox.warning(self, "DCIM-Import fehlgeschlagen", msg)

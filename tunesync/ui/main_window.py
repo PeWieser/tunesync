@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Optional
 
@@ -58,9 +59,12 @@ from ..core.podcasts import PodcastEngine
 from .artwork import make_cover_icon, make_cover_pixmap
 from .device_panel import DeviceSummaryPanel
 from .downloads_dialog import DownloadsActivityDialog
+from .equalizer_dialog import EqualizerDialog
 from .mini_player import MiniPlayerWindow
 from .podcast_dialog import PodcastDirectoryDialog
+from .smart_playlist_dialog import SmartPlaylistDialog
 from .styles import ITUNES_QSS
+from .track_info_dialog import TrackInfoDialog
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -137,6 +141,11 @@ class TuneSyncMainWindow(QMainWindow):
         self._music_display_style: str = "list"      # "list" oder "grid"
         self._podcast_display_style: str = "list"    # "list" oder "grid"
         self._album_filter: Optional[tuple[str, str]] = None
+        self._column_browser_visible: bool = False
+        self._col_genre_filter: Optional[str] = None
+        self._col_artist_filter: Optional[str] = None
+        self._col_album_filter: Optional[str] = None
+        self._updating_column_browser: bool = False
         self._current_playlist_id: Optional[int] = None
         self._current_podcast_id: Optional[int] = None
         self._displayed_tracks: list[dict[str, Any]] = []
@@ -144,6 +153,17 @@ class TuneSyncMainWindow(QMainWindow):
         self._playing_episode_id: Optional[int] = None
         self._refresh_worker: Optional[PodcastRefreshWorker] = None
         self._downloads_dlg: Optional[DownloadsActivityDialog] = None
+        self._eq_dlg: Optional[EqualizerDialog] = None
+
+        # Gespeicherten Equalizer & Crossfade aus DB wiederherstellen
+        try:
+            saved_eq_preset = self.db.get_setting("eq_preset", "Flat (Neutral)") or "Flat (Neutral)"
+            saved_eq_bands = json.loads(self.db.get_setting("eq_bands_json", "[]") or "[]")
+            saved_cf = int(self.db.get_setting("crossfade_sec", "0") or 0)
+            if len(saved_eq_bands) == 10:
+                self.player.set_equalizer(saved_eq_preset, saved_eq_bands, crossfade_sec=saved_cf)
+        except Exception:
+            pass
 
         # Schwebender iTunes-MiniPlayer
         self.mini_player = MiniPlayerWindow(self.player)
@@ -187,6 +207,20 @@ class TuneSyncMainWindow(QMainWindow):
         act_new_pl.triggered.connect(self._create_playlist_dialog)
         file_menu.addAction(act_new_pl)
 
+        act_new_smart_pl = QAction("Neue intelligente Wiedergabeliste...", self)
+        act_new_smart_pl.setShortcut("Ctrl+Alt+N")
+        act_new_smart_pl.triggered.connect(lambda: self.open_smart_playlist_dialog(None))
+        file_menu.addAction(act_new_smart_pl)
+
+        act_track_info = QAction("Titel-Informationen & Cover bearbeiten...", self)
+        act_track_info.setShortcut("Ctrl+I")
+        act_track_info.triggered.connect(self.open_selected_track_info)
+        file_menu.addAction(act_track_info)
+
+        act_rip_cd = QAction("Audio-CD importieren (Rippen via cdparanoia/FFmpeg)...", self)
+        act_rip_cd.triggered.connect(self.open_cd_rip_dialog)
+        file_menu.addAction(act_rip_cd)
+
         file_menu.addSeparator()
         act_export_opml = QAction("Podcast-Abos als OPML exportieren...", self)
         act_export_opml.triggered.connect(self._export_opml_dialog)
@@ -209,7 +243,18 @@ class TuneSyncMainWindow(QMainWindow):
         act_as_grid.triggered.connect(lambda: self._switch_active_display_style("grid"))
         view_menu.addAction(act_as_grid)
 
+        self.act_col_browser = QAction("3-Spalten-Browser ein-/ausblenden (Genres | Künstler | Alben)", self)
+        self.act_col_browser.setShortcut("Ctrl+B")
+        self.act_col_browser.setCheckable(True)
+        self.act_col_browser.toggled.connect(self.toggle_column_browser)
+        view_menu.addAction(self.act_col_browser)
+
         view_menu.addSeparator()
+        act_eq = QAction("10-Band-Equalizer & Crossfade...", self)
+        act_eq.setShortcut("Ctrl+Alt+E")
+        act_eq.triggered.connect(self.open_equalizer_dialog)
+        view_menu.addAction(act_eq)
+
         act_mini = QAction("Zum schwebenden MiniPlayer wechseln", self)
         act_mini.setShortcut("Ctrl+Shift+M")
         act_mini.triggered.connect(self.enter_mini_player)
@@ -289,11 +334,31 @@ class TuneSyncMainWindow(QMainWindow):
         tb_layout.addWidget(self.play_btn)
         tb_layout.addWidget(self.next_btn)
 
+        # Podcast-/Hörbuch-Sprungtasten (-15s / +30s) & Wiedergabetempo (0,75x – 2,0x)
+        self.skip_back_btn = QPushButton("↺ 15s")
+        self.skip_back_btn.setObjectName("SkipBtn")
+        self.skip_back_btn.setToolTip("15 Sekunden zurückspringen")
+        self.skip_back_btn.clicked.connect(lambda: self.player.skip_relative(-15.0))
+
+        self.skip_fwd_btn = QPushButton("30s ↻")
+        self.skip_fwd_btn.setObjectName("SkipBtn")
+        self.skip_fwd_btn.setToolTip("30 Sekunden vorspringen")
+        self.skip_fwd_btn.clicked.connect(lambda: self.player.skip_relative(30.0))
+
+        self.speed_btn = QPushButton("1.0×")
+        self.speed_btn.setObjectName("SkipBtn")
+        self.speed_btn.setToolTip("Wiedergabetempo umschalten (0,75× bis 2,0× für Podcasts & Hörbücher)")
+        self.speed_btn.clicked.connect(self._on_cycle_speed)
+
+        tb_layout.addWidget(self.skip_back_btn)
+        tb_layout.addWidget(self.skip_fwd_btn)
+        tb_layout.addWidget(self.speed_btn)
+
         vol_lbl = QLabel("🔊")
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 100)
-        self.vol_slider.setValue(80)
-        self.vol_slider.setFixedWidth(85)
+        self.vol_slider.setValue(75)
+        self.vol_slider.setFixedWidth(72)
         self.vol_slider.valueChanged.connect(self.player.set_volume)
         tb_layout.addWidget(vol_lbl)
         tb_layout.addWidget(self.vol_slider)
@@ -337,7 +402,12 @@ class TuneSyncMainWindow(QMainWindow):
         lcd_h.addLayout(lcd_v, 1)
         tb_layout.addWidget(lcd, 1)
 
-        # MiniPlayer-Button & Hintergrund-Downloads-Button oben rechts vor dem Suchfeld
+        # Equalizer-, MiniPlayer- & Hintergrund-Downloads-Buttons oben rechts vor dem Suchfeld
+        self.eq_btn = QPushButton("🎚 EQ")
+        self.eq_btn.setToolTip("10-Band-Equalizer & Titel-Überblenden (Strg+Alt+E)")
+        self.eq_btn.clicked.connect(self.open_equalizer_dialog)
+        tb_layout.addWidget(self.eq_btn)
+
         self.mini_btn = QPushButton("❐ MiniPlayer")
         self.mini_btn.setToolTip("Zum kompakten, schwebenden MiniPlayer wechseln (Strg+Umschalt+M)")
         self.mini_btn.clicked.connect(self.enter_mini_player)
@@ -351,7 +421,7 @@ class TuneSyncMainWindow(QMainWindow):
         self.search_box = QLineEdit()
         self.search_box.setObjectName("SearchBox")
         self.search_box.setPlaceholderText("🔍 Mediathek & Podcasts...")
-        self.search_box.setFixedWidth(220)
+        self.search_box.setFixedWidth(195)
         self.search_box.textChanged.connect(self._on_search_changed)
         tb_layout.addWidget(self.search_box)
 
@@ -376,12 +446,18 @@ class TuneSyncMainWindow(QMainWindow):
         sidebar_footer = QFrame()
         sidebar_footer.setObjectName("SidebarFooter")
         sf_layout = QHBoxLayout(sidebar_footer)
-        sf_layout.setContentsMargins(8, 6, 8, 6)
+        sf_layout.setContentsMargins(6, 6, 6, 6)
+        sf_layout.setSpacing(5)
         btn_new_pl = QPushButton("+ Liste")
+        btn_new_pl.setToolTip("Neue Wiedergabeliste (Strg+N)")
         btn_new_pl.clicked.connect(self._create_playlist_dialog)
+        btn_new_smart = QPushButton("⚙ Smart")
+        btn_new_smart.setToolTip("Neue intelligente Wiedergabeliste (Strg+Alt+N)")
+        btn_new_smart.clicked.connect(lambda: self.open_smart_playlist_dialog(None))
         btn_new_pod = QPushButton("+ Podcast")
         btn_new_pod.clicked.connect(self.open_podcast_directory)
         sf_layout.addWidget(btn_new_pl)
+        sf_layout.addWidget(btn_new_smart)
         sf_layout.addWidget(btn_new_pod)
         left_v.addWidget(sidebar_footer)
 
@@ -394,7 +470,7 @@ class TuneSyncMainWindow(QMainWindow):
         self.music_page = self._create_music_page()
         self.podcast_page = self._create_podcast_page()
         self.device_page = DeviceSummaryPanel(self.db, self.sync_mgr, self)
-        self.device_page.sync_completed.connect(lambda msg: self.status_lbl.setText(msg))
+        self.device_page.sync_completed.connect(self._on_device_sync_completed)
 
         self.stack.addWidget(self.music_page)    # Index 0
         self.stack.addWidget(self.podcast_page)  # Index 1
@@ -448,7 +524,21 @@ class TuneSyncMainWindow(QMainWindow):
         self.clear_album_btn.clicked.connect(self._clear_album_filter)
         hl.addWidget(self.clear_album_btn)
 
+        self.edit_smart_pl_btn = QPushButton("⚙ Regeln bearbeiten…")
+        self.edit_smart_pl_btn.setVisible(False)
+        self.edit_smart_pl_btn.clicked.connect(lambda: self.open_smart_playlist_dialog(self._current_playlist_id))
+        hl.addWidget(self.edit_smart_pl_btn)
+
         hl.addStretch()
+
+        # Klassischer 3-Spalten-Browser Toggle (Strg+B)
+        self.btn_col_browser = QPushButton("Spalten")
+        self.btn_col_browser.setObjectName("SegBtn")
+        self.btn_col_browser.setCheckable(True)
+        self.btn_col_browser.setToolTip("Klassischen iTunes 3-Spalten-Browser ein-/ausblenden (Strg+B)")
+        self.btn_col_browser.toggled.connect(self.toggle_column_browser)
+        hl.addWidget(self.btn_col_browser)
+        hl.addSpacing(4)
 
         # Segment-Umschalter: Liste vs. Cover-Grid (wie in iTunes!)
         self.btn_music_list = QPushButton("☰ Liste")
@@ -469,7 +559,12 @@ class TuneSyncMainWindow(QMainWindow):
 
         hl.addWidget(self.btn_music_list)
         hl.addWidget(self.btn_music_grid)
-        hl.addSpacing(10)
+        hl.addSpacing(8)
+
+        btn_cd_rip = QPushButton("💿 CD importieren")
+        btn_cd_rip.setToolTip("Audio-CD auslesen & als MP3 in die Mediathek importieren")
+        btn_cd_rip.clicked.connect(self.open_cd_rip_dialog)
+        hl.addWidget(btn_cd_rip)
 
         btn_add_folder = QPushButton("Ordner importieren...")
         btn_add_folder.clicked.connect(self._import_folder_dialog)
@@ -479,6 +574,38 @@ class TuneSyncMainWindow(QMainWindow):
         hl.addWidget(btn_add_folder)
         hl.addWidget(btn_add_files)
         v.addWidget(header)
+
+        # Klassischer iTunes 3-Spalten-Browser: Genres | Künstler | Alben
+        self.column_browser_frame = QFrame(page)
+        self.column_browser_frame.setObjectName("ColumnBrowser")
+        self.column_browser_frame.setFixedHeight(175)
+        cb_lay = QHBoxLayout(self.column_browser_frame)
+        cb_lay.setContentsMargins(12, 8, 12, 8)
+        cb_lay.setSpacing(10)
+
+        self.col_genres_list = QListWidget(self.column_browser_frame)
+        self.col_artists_list = QListWidget(self.column_browser_frame)
+        self.col_albums_list = QListWidget(self.column_browser_frame)
+        self.col_genres_list.currentRowChanged.connect(self._on_col_genre_changed)
+        self.col_artists_list.currentRowChanged.connect(self._on_col_artist_changed)
+        self.col_albums_list.currentRowChanged.connect(self._on_col_album_changed)
+
+        for title_txt, lw in (
+            ("GENRES", self.col_genres_list),
+            ("KÜNSTLER", self.col_artists_list),
+            ("ALBEN", self.col_albums_list),
+        ):
+            col_box = QVBoxLayout()
+            col_box.setSpacing(3)
+            lbl = QLabel(title_txt, self.column_browser_frame)
+            lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #515154; padding-left: 4px; padding-top: 2px;")
+            lbl.setMinimumHeight(18)
+            col_box.addWidget(lbl)
+            col_box.addWidget(lw, 1)
+            cb_lay.addLayout(col_box, 1)
+
+        self.column_browser_frame.setVisible(False)
+        v.addWidget(self.column_browser_frame)
 
         self.music_view_stack = QStackedWidget()
 
@@ -709,7 +836,8 @@ class TuneSyncMainWindow(QMainWindow):
         pl_root = QTreeWidgetItem(self.sidebar, ["WIEDERGABELISTEN"])
         pl_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
         for pl in pls:
-            it = QTreeWidgetItem(pl_root, [f"🎶  {pl['name']} ({pl['track_count']})"])
+            ico = "⚙️" if pl.get("is_smart") else "🎶"
+            it = QTreeWidgetItem(pl_root, [f"{ico}  {pl['name']} ({pl['track_count']})"])
             it.setData(0, Qt.ItemDataRole.UserRole, ("playlist", int(pl["id"])))
 
         self.sidebar.expandAll()
@@ -769,6 +897,7 @@ class TuneSyncMainWindow(QMainWindow):
     def show_media_view(self, media_kind: str) -> None:
         self._current_view_mode = media_kind
         self._current_playlist_id = None
+        self.edit_smart_pl_btn.setVisible(False)
         titles = {
             "music": "Musik — Mediathek",
             "audiobook": "Hörbücher",
@@ -781,12 +910,127 @@ class TuneSyncMainWindow(QMainWindow):
     def show_playlist_view(self, playlist_id: int) -> None:
         self._current_view_mode = "playlist"
         self._current_playlist_id = playlist_id
-        pls = {int(p["id"]): p["name"] for p in self.db.list_playlists()}
-        self.media_header_lbl.setText(f"Wiedergabeliste — {pls.get(playlist_id, '')}")
+        pl = self.db.get_playlist(playlist_id)
+        is_smart = bool(pl and pl.get("is_smart"))
+        self.edit_smart_pl_btn.setVisible(is_smart)
+        prefix = "Intelligente Wiedergabeliste ⚙️" if is_smart else "Wiedergabeliste"
+        self.media_header_lbl.setText(f"{prefix} — {pl.get('name', '') if pl else ''}")
         self.stack.setCurrentWidget(self.music_page)
         self.set_music_display_style("list")
 
+    # ---------------- Klassischer 3-Spalten-Browser (Strg+B) ----------------
+    def toggle_column_browser(self, visible: bool) -> None:
+        self._column_browser_visible = bool(visible)
+        self.btn_col_browser.blockSignals(True)
+        self.btn_col_browser.setChecked(self._column_browser_visible)
+        self.btn_col_browser.blockSignals(False)
+        self.act_col_browser.blockSignals(True)
+        self.act_col_browser.setChecked(self._column_browser_visible)
+        self.act_col_browser.blockSignals(False)
+
+        if not self._column_browser_visible:
+            self._col_genre_filter = None
+            self._col_artist_filter = None
+            self._col_album_filter = None
+        else:
+            if self._music_display_style != "list":
+                self.set_music_display_style("list")
+        self.column_browser_frame.setVisible(self._column_browser_visible and self._music_display_style == "list")
+        self._populate_music_views()
+
+    def _base_tracks_for_current_context(self) -> list[dict[str, Any]]:
+        search = self.search_box.text()
+        if self._current_playlist_id is not None:
+            return self.db.list_tracks(playlist_id=self._current_playlist_id, search=search)
+        return self.db.list_tracks(media_kind=self._current_view_mode, search=search)
+
+    def _refresh_column_browser_lists(self, base_tracks: list[dict[str, Any]]) -> None:
+        if not self._column_browser_visible:
+            return
+        self._updating_column_browser = True
+        try:
+            genres = sorted({(t.get("genre") or "").strip() for t in base_tracks if (t.get("genre") or "").strip()})
+            self.col_genres_list.clear()
+            all_g_item = QListWidgetItem(f"Alle ({len(genres)} Genres)")
+            all_g_item.setData(Qt.ItemDataRole.UserRole, None)
+            self.col_genres_list.addItem(all_g_item)
+            sel_g_row = 0
+            for idx, g in enumerate(genres, start=1):
+                it = QListWidgetItem(g)
+                it.setData(Qt.ItemDataRole.UserRole, g)
+                self.col_genres_list.addItem(it)
+                if self._col_genre_filter == g:
+                    sel_g_row = idx
+            if sel_g_row == 0:
+                self._col_genre_filter = None
+            self.col_genres_list.setCurrentRow(sel_g_row)
+
+            after_genre = [
+                t for t in base_tracks if not self._col_genre_filter or (t.get("genre") or "").strip() == self._col_genre_filter
+            ]
+            artists = sorted({(t.get("artist") or "").strip() for t in after_genre if (t.get("artist") or "").strip()})
+            self.col_artists_list.clear()
+            all_ar_item = QListWidgetItem(f"Alle ({len(artists)} Künstler)")
+            all_ar_item.setData(Qt.ItemDataRole.UserRole, None)
+            self.col_artists_list.addItem(all_ar_item)
+            sel_ar_row = 0
+            for idx, ar in enumerate(artists, start=1):
+                it = QListWidgetItem(ar)
+                it.setData(Qt.ItemDataRole.UserRole, ar)
+                self.col_artists_list.addItem(it)
+                if self._col_artist_filter == ar:
+                    sel_ar_row = idx
+            if sel_ar_row == 0:
+                self._col_artist_filter = None
+            self.col_artists_list.setCurrentRow(sel_ar_row)
+
+            after_artist = [
+                t for t in after_genre if not self._col_artist_filter or (t.get("artist") or "").strip() == self._col_artist_filter
+            ]
+            albums = sorted({(t.get("album") or "").strip() for t in after_artist if (t.get("album") or "").strip()})
+            self.col_albums_list.clear()
+            all_al_item = QListWidgetItem(f"Alle ({len(albums)} Alben)")
+            all_al_item.setData(Qt.ItemDataRole.UserRole, None)
+            self.col_albums_list.addItem(all_al_item)
+            sel_al_row = 0
+            for idx, al in enumerate(albums, start=1):
+                it = QListWidgetItem(al)
+                it.setData(Qt.ItemDataRole.UserRole, al)
+                self.col_albums_list.addItem(it)
+                if self._col_album_filter == al:
+                    sel_al_row = idx
+            if sel_al_row == 0:
+                self._col_album_filter = None
+            self.col_albums_list.setCurrentRow(sel_al_row)
+        finally:
+            self._updating_column_browser = False
+
+    def _on_col_genre_changed(self, row: int) -> None:
+        if self._updating_column_browser or row < 0:
+            return
+        it = self.col_genres_list.item(row)
+        self._col_genre_filter = it.data(Qt.ItemDataRole.UserRole) if it else None
+        self._col_artist_filter = None
+        self._col_album_filter = None
+        self._populate_tracks_table()
+
+    def _on_col_artist_changed(self, row: int) -> None:
+        if self._updating_column_browser or row < 0:
+            return
+        it = self.col_artists_list.item(row)
+        self._col_artist_filter = it.data(Qt.ItemDataRole.UserRole) if it else None
+        self._col_album_filter = None
+        self._populate_tracks_table()
+
+    def _on_col_album_changed(self, row: int) -> None:
+        if self._updating_column_browser or row < 0:
+            return
+        it = self.col_albums_list.item(row)
+        self._col_album_filter = it.data(Qt.ItemDataRole.UserRole) if it else None
+        self._populate_tracks_table()
+
     def _populate_music_views(self) -> None:
+        self.column_browser_frame.setVisible(self._column_browser_visible and self._music_display_style == "list")
         if self._music_display_style == "grid" and self._current_playlist_id is None:
             self._populate_album_grid()
         else:
@@ -827,15 +1071,22 @@ class TuneSyncMainWindow(QMainWindow):
         self.set_music_display_style("list")
 
     def _populate_tracks_table(self) -> None:
-        search = self.search_box.text()
-        if self._current_playlist_id is not None:
-            tracks = self.db.list_tracks(playlist_id=self._current_playlist_id, search=search)
-        else:
-            tracks = self.db.list_tracks(media_kind=self._current_view_mode, search=search)
+        base_tracks = self._base_tracks_for_current_context()
+        if self._column_browser_visible:
+            self._refresh_column_browser_lists(base_tracks)
 
+        tracks = base_tracks
         if self._album_filter is not None:
             alb_name, _art = self._album_filter
             tracks = [t for t in tracks if (t.get("album") or "") == alb_name]
+
+        if self._column_browser_visible:
+            if self._col_genre_filter:
+                tracks = [t for t in tracks if (t.get("genre") or "").strip() == self._col_genre_filter]
+            if self._col_artist_filter:
+                tracks = [t for t in tracks if (t.get("artist") or "").strip() == self._col_artist_filter]
+            if self._col_album_filter:
+                tracks = [t for t in tracks if (t.get("album") or "").strip() == self._col_album_filter]
 
         self._displayed_tracks = tracks
         self.tracks_table.blockSignals(True)
@@ -1076,8 +1327,13 @@ class TuneSyncMainWindow(QMainWindow):
         play_act = menu.addAction("▶ Jetzt abspielen")
         play_act.triggered.connect(lambda: self._on_track_double_clicked(row, 0))
 
+        info_act = menu.addAction("ℹ️ Informationen & Cover bearbeiten (Strg+I)…")
+        info_act.triggered.connect(lambda: self._open_track_info(int(track["id"])))
+
         pl_menu = menu.addMenu("Zu Wiedergabeliste hinzufügen")
         for pl in self.db.list_playlists():
+            if pl.get("is_smart"):
+                continue
             pid = int(pl["id"])
             act = pl_menu.addAction(pl["name"])
             act.triggered.connect(lambda _chk=False, p_id=pid, t_id=int(track["id"]): self._add_to_playlist(p_id, t_id))
@@ -1267,11 +1523,94 @@ class TuneSyncMainWindow(QMainWindow):
             self.reload_sidebar()
             self.show_playlist_view(pid)
 
+    def open_smart_playlist_dialog(self, playlist_id: Optional[int] = None) -> None:
+        dlg = SmartPlaylistDialog(self.db, playlist_id=playlist_id, parent=self)
+        if dlg.exec() and dlg.created_or_updated_id is not None:
+            self.reload_sidebar()
+            self.show_playlist_view(dlg.created_or_updated_id)
+            self.status_lbl.setText("Intelligente Wiedergabeliste gespeichert.")
+
+    def open_selected_track_info(self) -> None:
+        row = self.tracks_table.currentRow()
+        if 0 <= row < len(self._displayed_tracks):
+            self._open_track_info(int(self._displayed_tracks[row]["id"]))
+        elif self._displayed_tracks:
+            self._open_track_info(int(self._displayed_tracks[0]["id"]))
+        else:
+            QMessageBox.information(self, "Kein Titel ausgewählt", "Bitte wähle zuerst einen Musiktitel in der Liste aus.")
+
+    def _open_track_info(self, track_id: int) -> None:
+        dlg = TrackInfoDialog(self.db, self.library_mgr, track_id, parent=self)
+        if dlg.exec():
+            self.reload_sidebar()
+            self._populate_music_views()
+            self.status_lbl.setText("Titel-Metadaten, Liedtext & Cover gespeichert.")
+
+    def open_equalizer_dialog(self) -> None:
+        dlg = EqualizerDialog(self.db, self.player, parent=self)
+        if dlg.exec():
+            self.status_lbl.setText(
+                f"Equalizer aktiv: {self.player.eq_preset} • Crossfade: {self.player.crossfade_sec}s"
+            )
+
+    def open_cd_rip_dialog(self) -> None:
+        detected_cd = self.library_mgr.detect_audio_cd_device() or "/dev/cdrom"
+        src, ok = QInputDialog.getText(
+            self,
+            "Audio-CD importieren (Ripping)",
+            "CD-Laufwerk (/dev/cdrom, /dev/sr0) oder gemounteter Audio-CD-Ordner:",
+            text=detected_cd,
+        )
+        if not ok or not src.strip():
+            return
+        album_title, ok2 = QInputDialog.getText(
+            self,
+            "Audio-CD Albumtitel",
+            "Albumtitel für die importierten CD-Tracks:",
+            text="Importierte Audio-CD",
+        )
+        if not ok2:
+            return
+        dest_dir = QFileDialog.getExistingDirectory(
+            self,
+            "Zielordner für gerippte MP3-Dateien wählen",
+            str(Path.home() / "Musik"),
+        )
+        if not dest_dir:
+            return
+        imported, msg = self.library_mgr.rip_audio_cd(
+            output_dir=dest_dir,
+            album_artist="Audio-CD",
+            album_title=album_title.strip() or "Importierte Audio-CD",
+            bitrate_kbps=256,
+            device_path=src.strip(),
+            progress_cb=lambda st: self.status_lbl.setText(st),
+        )
+        self.status_lbl.setText(msg)
+        if imported > 0:
+            self._populate_music_views()
+            QMessageBox.information(self, "Audio-CD importiert", msg)
+        else:
+            QMessageBox.warning(self, "CD-Import Hinweis", msg)
+
+    def _on_cycle_speed(self) -> None:
+        new_rate = self.player.cycle_playback_rate()
+        self.speed_btn.setText(f"{new_rate:g}×")
+        self.status_lbl.setText(f"Wiedergabetempo gesetzt auf {new_rate:g}×")
+
     def _export_opml_dialog(self) -> None:
         dest, _ = QFileDialog.getSaveFileName(self, "OPML speichern", "tunesync_podcasts.opml", "OPML (*.opml)")
         if dest:
             self.podcast_engine.export_opml(dest)
             self.status_lbl.setText(f"OPML exportiert nach {dest}")
+
+    def _on_device_sync_completed(self, msg: str) -> None:
+        self.status_lbl.setText(msg)
+        self.reload_sidebar()
+        if self.stack.currentWidget() == self.podcast_page:
+            self.reload_podcast_view()
+        elif self.stack.currentWidget() == self.music_page:
+            self._populate_music_views()
 
     # ---------------- Player-Anbindung ----------------
     def _connect_player_signals(self) -> None:

@@ -278,4 +278,45 @@ QSlider::handle:horizontal {
     margin: -5px 0;
     border-radius: 6px;
 }
+
+/* Klassischer 3-Spalten-Browser (Strg+B: Genres | Künstler | Alben) */
+QFrame#ColumnBrowser {
+    background-color: #f4f5f8;
+    border-bottom: 1px solid #cfd0d6;
+}
+
+QFrame#ColumnBrowser QListWidget {
+    background-color: #ffffff;
+    border: 1px solid #dcdce2;
+    border-radius: 6px;
+    font-size: 12px;
+    outline: 0;
+}
+
+QFrame#ColumnBrowser QListWidget::item {
+    padding: 4px 8px;
+}
+
+QFrame#ColumnBrowser QListWidget::item:selected {
+    background-color: #007aff;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+/* Kompakte Podcast-Skip- & Tempo-Buttons in der oberen Transportleiste */
+QPushButton#SkipBtn {
+    background-color: rgba(255, 255, 255, 0.72);
+    border: 1px solid #c4c4cc;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    color: #2c2c2e;
+    min-height: 24px;
+}
+
+QPushButton#SkipBtn:hover {
+    background-color: #ffffff;
+    border-color: #007aff;
+}
 """

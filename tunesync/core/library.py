@@ -1,13 +1,18 @@
-"""Mediathek-Scanner, Cover-Art-Extraktor & Metadaten-Parser (MP3, M4A/AAC, FLAC, OGG, WAV, M4B, MP4) via Mutagen."""
+"""Mediathek-Scanner, Cover-Art-Extraktor, Metadaten-Editor (Strg+I), CD-Ripper & Audio-Transcoder via Mutagen/FFmpeg."""
 
 from __future__ import annotations
 
 import hashlib
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 import mutagen
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK, USLT
+from mutagen.mp4 import MP4, MP4Cover
 
 from .database import Database, default_data_dir
 
@@ -15,6 +20,9 @@ AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wav"}
 AUDIOBOOK_EXTENSIONS = {".m4b"}
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov"}
 ALL_MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | AUDIOBOOK_EXTENSIONS | VIDEO_EXTENSIONS
+
+# Formate, die klassische iPods / Standard-Apple-Parser nicht direkt mögen und bei Bedarf per FFmpeg konvertiert werden
+TRANSCODE_SOURCE_EXTENSIONS = {".flac", ".ogg", ".opus", ".wav"}
 
 
 def _first_str(val: Any) -> str:
@@ -46,13 +54,11 @@ def _extract_embedded_artwork(raw_file: Any, source_path: Path, cache_dir: Optio
         ext = ".jpg"
 
         if raw_file is not None:
-            # FLAC Pictures
             if getattr(raw_file, "pictures", None):
                 pic = raw_file.pictures[0]
                 img_bytes = pic.data
                 if "png" in (getattr(pic, "mime", "") or "").lower():
                     ext = ".png"
-            # ID3 (MP3) APIC Frames oder MP4 'covr'
             elif getattr(raw_file, "tags", None) is not None:
                 tags = raw_file.tags
                 if hasattr(tags, "getall"):
@@ -74,7 +80,6 @@ def _extract_embedded_artwork(raw_file: Any, source_path: Path, cache_dir: Optio
                 out_file.write_bytes(img_bytes)
             return str(out_file)
 
-        # Fallback: cover.jpg / folder.jpg im selben Album-Ordner
         for candidate in ("cover.jpg", "cover.png", "folder.jpg", "folder.png", "Cover.jpg"):
             cand_p = source_path.parent / candidate
             if cand_p.is_file():
@@ -84,8 +89,38 @@ def _extract_embedded_artwork(raw_file: Any, source_path: Path, cache_dir: Optio
     return ""
 
 
+def _extract_lyrics_and_comment(raw_file: Any) -> tuple[str, str]:
+    """Liest Liedtext (USLT / ©lyr / LYRICS) und Kommentar (COMM / ©cmt / COMMENT) aus."""
+    lyrics = ""
+    comment = ""
+    try:
+        if raw_file is None or getattr(raw_file, "tags", None) is None:
+            return "", ""
+        tags = raw_file.tags
+        # ID3
+        if hasattr(tags, "getall"):
+            uslts = tags.getall("USLT")
+            if uslts:
+                lyrics = str(getattr(uslts[0], "text", "") or "").strip()
+            comms = tags.getall("COMM")
+            if comms:
+                txts = getattr(comms[0], "text", [])
+                comment = _first_str(txts)
+        # MP4 / M4A / M4B
+        elif isinstance(raw_file, MP4):
+            lyrics = _first_str(tags.get("\xa9lyr"))
+            comment = _first_str(tags.get("\xa9cmt"))
+        # Vorbis / FLAC / OGG
+        elif hasattr(tags, "get"):
+            lyrics = _first_str(tags.get("lyrics") or tags.get("unsyncedlyrics"))
+            comment = _first_str(tags.get("comment") or tags.get("description"))
+    except Exception:
+        pass
+    return lyrics, comment
+
+
 def extract_media_metadata(file_path: Path | str, artwork_dir: Optional[Path] = None) -> dict[str, Any]:
-    """Liest ID3 / MP4 / Vorbis Tags + Album-Artwork aus einer Mediendatei."""
+    """Liest ID3 / MP4 / Vorbis Tags + Liedtext + Album-Artwork aus einer Mediendatei."""
     p = Path(file_path).resolve()
     ext = p.suffix.lower()
     if ext in AUDIOBOOK_EXTENSIONS:
@@ -109,11 +144,19 @@ def extract_media_metadata(file_path: Path | str, artwork_dir: Optional[Path] = 
         "file_size": p.stat().st_size if p.exists() else 0,
         "media_kind": kind,
         "artwork_path": "",
+        "lyrics": "",
+        "comment": "",
     }
 
     try:
-        easy = mutagen.File(str(p), easy=True)
-        raw = mutagen.File(str(p), easy=False)
+        try:
+            easy = mutagen.File(str(p), easy=True)
+        except Exception:
+            easy = None
+        try:
+            raw = mutagen.File(str(p), easy=False)
+        except Exception:
+            raw = None
         if raw and getattr(raw, "info", None):
             info = raw.info
             meta["duration_sec"] = float(getattr(info, "length", 0.0) or 0.0)
@@ -144,16 +187,222 @@ def extract_media_metadata(file_path: Path | str, artwork_dir: Optional[Path] = 
                     meta["media_kind"] = "audiobook"
             meta["track_number"] = track_nr
             meta["year"] = year
+        elif p.suffix.lower() == ".mp3":
+            # Fallback: Direkte ID3v2-Tag-Prüfung (funktioniert auch bei kurzen/headerlosen Test-MP3-Dateien)
+            try:
+                id3 = ID3(str(p))
+                if id3.get("TIT2"):
+                    meta["title"] = _first_str(id3["TIT2"].text)
+                if id3.get("TPE1"):
+                    meta["artist"] = _first_str(id3["TPE1"].text)
+                if id3.get("TALB"):
+                    meta["album"] = _first_str(id3["TALB"].text)
+                if id3.get("TPE2"):
+                    meta["album_artist"] = _first_str(id3["TPE2"].text)
+                if id3.get("TCON"):
+                    meta["genre"] = _first_str(id3["TCON"].text)
+                if id3.get("TRCK"):
+                    meta["track_number"] = _parse_int_prefix(_first_str(id3["TRCK"].text))
+                if id3.get("TDRC"):
+                    meta["year"] = _parse_int_prefix(_first_str(id3["TDRC"].text))
+                raw = raw or type("_ID3Holder", (), {"tags": id3, "pictures": None})()
+            except Exception:
+                pass
 
         meta["artwork_path"] = _extract_embedded_artwork(raw, p, artwork_dir)
+        lyr, cmt = _extract_lyrics_and_comment(raw)
+        meta["lyrics"] = lyr
+        meta["comment"] = cmt
     except Exception:
         pass
 
     return meta
 
 
+def write_media_metadata(
+    file_path: Path | str,
+    fields: dict[str, Any],
+    new_cover_path: Optional[Path | str] = None,
+) -> bool:
+    """Schreibt geänderte Metadaten (Strg+I Dialog) inkl. Cover-Art & Liedtext direkt in MP3/M4A/FLAC/OGG zurück."""
+    p = Path(file_path)
+    if not p.is_file():
+        return False
+
+    ext = p.suffix.lower()
+    cover_bytes: Optional[bytes] = None
+    cover_mime = "image/jpeg"
+    if new_cover_path:
+        cp = Path(new_cover_path)
+        if cp.is_file():
+            cover_bytes = cp.read_bytes()
+            if cp.suffix.lower() == ".png":
+                cover_mime = "image/png"
+
+    title = str(fields.get("title", "")).strip()
+    artist = str(fields.get("artist", "")).strip()
+    album = str(fields.get("album", "")).strip()
+    album_artist = str(fields.get("album_artist", "")).strip()
+    genre = str(fields.get("genre", "")).strip()
+    track_no = int(fields.get("track_number") or 0)
+    year = int(fields.get("year") or 0)
+    lyrics = str(fields.get("lyrics", "")).strip()
+    comment = str(fields.get("comment", "")).strip()
+
+    try:
+        if ext == ".mp3":
+            try:
+                tags = ID3(str(p))
+            except Exception:
+                tags = ID3()
+            tags.delall("TIT2")
+            tags.delall("TPE1")
+            tags.delall("TALB")
+            tags.delall("TPE2")
+            tags.delall("TCON")
+            tags.delall("TRCK")
+            tags.delall("TDRC")
+            tags.delall("USLT")
+            tags.delall("COMM")
+            if title:
+                tags.add(TIT2(encoding=3, text=[title]))
+            if artist:
+                tags.add(TPE1(encoding=3, text=[artist]))
+            if album:
+                tags.add(TALB(encoding=3, text=[album]))
+            if album_artist:
+                tags.add(TPE2(encoding=3, text=[album_artist]))
+            if genre:
+                tags.add(TCON(encoding=3, text=[genre]))
+            if track_no > 0:
+                tags.add(TRCK(encoding=3, text=[str(track_no)]))
+            if year > 0:
+                tags.add(TDRC(encoding=3, text=[str(year)]))
+            if lyrics:
+                tags.add(USLT(encoding=3, lang="deu", desc="", text=lyrics))
+            if comment:
+                tags.add(COMM(encoding=3, lang="deu", desc="", text=[comment]))
+            if cover_bytes:
+                tags.delall("APIC")
+                tags.add(APIC(encoding=3, mime=cover_mime, type=3, desc="Cover", data=cover_bytes))
+            tags.save(str(p))
+            return True
+
+        if ext in {".m4a", ".m4b", ".mp4", ".m4v"}:
+            mp4 = MP4(str(p))
+            if mp4.tags is None:
+                mp4.add_tags()
+            t = mp4.tags
+            t["\xa9nam"] = [title] if title else []
+            t["\xa9ART"] = [artist] if artist else []
+            t["\xa9alb"] = [album] if album else []
+            t["aART"] = [album_artist] if album_artist else []
+            t["\xa9gen"] = [genre] if genre else []
+            t["trkn"] = [(track_no, 0)] if track_no > 0 else []
+            t["\xa9day"] = [str(year)] if year > 0 else []
+            t["\xa9lyr"] = [lyrics] if lyrics else []
+            t["\xa9cmt"] = [comment] if comment else []
+            if cover_bytes:
+                img_fmt = MP4Cover.FORMAT_PNG if cover_mime == "image/png" else MP4Cover.FORMAT_JPEG
+                t["covr"] = [MP4Cover(cover_bytes, imageformat=img_fmt)]
+            mp4.save()
+            return True
+
+        if ext == ".flac":
+            fl = FLAC(str(p))
+            fl["title"] = [title] if title else []
+            fl["artist"] = [artist] if artist else []
+            fl["album"] = [album] if album else []
+            fl["albumartist"] = [album_artist] if album_artist else []
+            fl["genre"] = [genre] if genre else []
+            fl["tracknumber"] = [str(track_no)] if track_no > 0 else []
+            fl["date"] = [str(year)] if year > 0 else []
+            fl["lyrics"] = [lyrics] if lyrics else []
+            fl["comment"] = [comment] if comment else []
+            if cover_bytes:
+                fl.clear_pictures()
+                pic = Picture()
+                pic.type = 3
+                pic.mime = cover_mime
+                pic.desc = "Front Cover"
+                pic.data = cover_bytes
+                fl.add_picture(pic)
+            fl.save()
+            return True
+
+        easy = mutagen.File(str(p), easy=True)
+        if easy is not None:
+            if easy.tags is None:
+                easy.add_tags()
+            if title:
+                easy.tags["title"] = [title]
+            if artist:
+                easy.tags["artist"] = [artist]
+            if album:
+                easy.tags["album"] = [album]
+            if genre:
+                easy.tags["genre"] = [genre]
+            if track_no > 0:
+                easy.tags["tracknumber"] = [str(track_no)]
+            if year > 0:
+                easy.tags["date"] = [str(year)]
+            easy.save()
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def transcode_audio_for_device(
+    src_path: Path | str,
+    dest_path: Path | str,
+    bitrate_kbps: int = 192,
+    codec: str = "mp3",
+) -> tuple[bool, Path]:
+    """
+    Konvertiert inkompatible Formate (z. B. FLAC/OGG/OPUS/WAV) on-the-fly per FFmpeg
+    in MP3 oder M4A (AAC) inklusive Metadatenübernahme für iPods/iPhones.
+    Falls FFmpeg fehlt, wird die Originaldatei unverändert kopiert (Fallback).
+    """
+    src = Path(src_path)
+    dest = Path(dest_path)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or src.suffix.lower() not in TRANSCODE_SOURCE_EXTENSIONS:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        return False, dest
+
+    out_ext = ".m4a" if codec == "aac" else ".mp3"
+    target = dest.with_suffix(out_ext)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src),
+        "-vn",
+        "-map_metadata",
+        "0",
+    ]
+    if codec == "aac":
+        cmd += ["-c:a", "aac", "-b:a", f"{int(bitrate_kbps)}k", str(target)]
+    else:
+        cmd += ["-c:a", "libmp3lame", "-b:a", f"{int(bitrate_kbps)}k", str(target)]
+
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    if res.returncode == 0 and target.is_file() and target.stat().st_size > 0:
+        return True, target
+
+    # Fallback: Direktkopie
+    shutil.copy2(src, dest)
+    return False, dest
+
+
 class MediaLibraryManager:
-    """Verwaltet das Scannen von Musikordnern, Einzelimport und M3U-Playlist-Export."""
+    """Verwaltet das Scannen von Musikordnern, Einzelimport, Metadaten-Schreiben, CD-Import & M3U-Export."""
 
     def __init__(self, db: Database, artwork_dir: Optional[Path] = None) -> None:
         self.db = db
@@ -165,6 +414,170 @@ class MediaLibraryManager:
             return None
         meta = extract_media_metadata(p, self.artwork_dir)
         return self.db.upsert_track(meta)
+
+    def update_track_and_tags(
+        self,
+        track_id: int,
+        fields: dict[str, Any],
+        new_cover_path: Optional[Path | str] = None,
+    ) -> tuple[bool, str]:
+        """Speichert geänderte Track-Metadaten sowohl in die Audio-Datei (Mutagen) als auch in SQLite."""
+        track = self.db.get_track(track_id)
+        if not track:
+            return False, "Titel nicht in Datenbank gefunden."
+
+        db_fields = dict(fields)
+        if new_cover_path and Path(new_cover_path).is_file():
+            cp = Path(new_cover_path)
+            raw_bytes = cp.read_bytes()
+            ext = ".png" if cp.suffix.lower() == ".png" else ".jpg"
+            digest = hashlib.sha1(raw_bytes[:8192] + str(len(raw_bytes)).encode()).hexdigest()[:20]
+            cached_cov = _artwork_cache_dir(self.artwork_dir) / f"cov_{digest}{ext}"
+            cached_cov.write_bytes(raw_bytes)
+            db_fields["artwork_path"] = str(cached_cov)
+
+        file_ok = write_media_metadata(track["file_path"], db_fields, new_cover_path=new_cover_path)
+        self.db.update_track_metadata(track_id, db_fields)
+        if file_ok:
+            return True, "Metadaten in Datenbank und Audiodatei gespeichert."
+        return True, "In Datenbank gespeichert (Audiodatei schreibgeschützt oder Format ohne Tag-Support)."
+
+    def detect_audio_cd_device(self) -> Optional[str]:
+        """Prüft auf ein vorhandenes optisches CD-Laufwerk unter Linux (/dev/cdrom oder /dev/sr0)."""
+        for dev in ("/dev/cdrom", "/dev/sr0"):
+            if Path(dev).exists():
+                return dev
+        return None
+
+    def rip_audio_cd(
+        self,
+        output_dir: Path | str,
+        album_artist: str = "Audio-CD",
+        album_title: str = "Importierte CD",
+        bitrate_kbps: int = 256,
+        device_path: str = "/dev/cdrom",
+        progress_cb: Optional[Callable[[str], None]] = None,
+    ) -> tuple[int, str]:
+        """
+        Importiert eine Audio-CD unter Ubuntu/Debian mittels cdparanoia + ffmpeg (MP3/FLAC) in die Mediathek.
+        Unterstützt auch das Konvertieren eines bereits gemounteten CD-WAV-Verzeichnisses.
+        """
+        out_root = Path(output_dir) / "".join(c if c not in '/\\:*?"<>|' else "_" for c in album_artist) / "".join(
+            c if c not in '/\\:*?"<>|' else "_" for c in album_title
+        )
+        out_root.mkdir(parents=True, exist_ok=True)
+
+        cdparanoia_bin = shutil.which("cdparanoia")
+        ffmpeg_bin = shutil.which("ffmpeg")
+
+        # Falls device_path ein Verzeichnis mit WAV/AIFF-Tracks ist (z. B. GVFS cdda Mount oder Testordner)
+        dev_p = Path(device_path)
+        if dev_p.is_dir():
+            wav_files = sorted(
+                [f for f in dev_p.iterdir() if f.is_file() and f.suffix.lower() in {".wav", ".aiff", ".flac", ".mp3"}]
+            )
+            imported = 0
+            for idx, wf in enumerate(wav_files, start=1):
+                if progress_cb:
+                    progress_cb(f"Konvertiere CD-Titel {idx}/{len(wav_files)}: {wf.name} …")
+                dest_mp3 = out_root / f"{idx:02d} - Track {idx:02d}.mp3"
+                if ffmpeg_bin and wf.suffix.lower() in {".wav", ".aiff"}:
+                    subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-y",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-i",
+                            str(wf),
+                            "-c:a",
+                            "libmp3lame",
+                            "-b:a",
+                            f"{int(bitrate_kbps)}k",
+                            str(dest_mp3),
+                        ],
+                        check=False,
+                        timeout=120,
+                    )
+                    target_f = dest_mp3 if dest_mp3.is_file() else wf
+                else:
+                    target_f = out_root / wf.name
+                    if wf.resolve() != target_f.resolve():
+                        shutil.copy2(wf, target_f)
+                write_media_metadata(
+                    target_f,
+                    {
+                        "title": wf.stem,
+                        "artist": album_artist,
+                        "album": album_title,
+                        "track_number": idx,
+                    },
+                )
+                if self.import_file(target_f) is not None:
+                    imported += 1
+            return imported, f"{imported} CD-Titel nach {out_root} importiert."
+
+        if not cdparanoia_bin:
+            return 0, "Paket 'cdparanoia' ist nicht installiert (sudo apt install cdparanoia ffmpeg)."
+
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="tunesync_cdrip_") as tmp:
+            if progress_cb:
+                progress_cb(f"Lese Audio-CD von {device_path} via cdparanoia …")
+            res = subprocess.run(
+                [cdparanoia_bin, "-d", device_path, "-B"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+            wavs = sorted(Path(tmp).glob("track*.cdda.wav"))
+            if res.returncode != 0 or not wavs:
+                err = (res.stderr or res.stdout or "Keine Audio-CD erkannt.").strip()
+                return 0, f"CD-Import fehlgeschlagen: {err[:180]}"
+
+            imported = 0
+            for idx, wf in enumerate(wavs, start=1):
+                if progress_cb:
+                    progress_cb(f"Kodiere Titel {idx}/{len(wavs)} ({bitrate_kbps} kbps MP3) …")
+                dest_mp3 = out_root / f"{idx:02d} - Titel {idx:02d}.mp3"
+                if ffmpeg_bin:
+                    subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-y",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-i",
+                            str(wf),
+                            "-c:a",
+                            "libmp3lame",
+                            "-b:a",
+                            f"{int(bitrate_kbps)}k",
+                            str(dest_mp3),
+                        ],
+                        check=False,
+                        timeout=180,
+                    )
+                target_f = dest_mp3 if dest_mp3.is_file() else (out_root / wf.name)
+                if not target_f.is_file():
+                    shutil.copy2(wf, target_f)
+                write_media_metadata(
+                    target_f,
+                    {
+                        "title": f"Titel {idx:02d}",
+                        "artist": album_artist,
+                        "album": album_title,
+                        "track_number": idx,
+                    },
+                )
+                if self.import_file(target_f) is not None:
+                    imported += 1
+            return imported, f"{imported} Audio-CD-Titel erfolgreich importiert."
 
     def scan_directory(
         self,
@@ -193,7 +606,13 @@ class MediaLibraryManager:
         return imported
 
     @staticmethod
-    def export_m3u_playlist(playlist_name: str, tracks: list[dict[str, Any]], dest_file: Path, relative_prefix: str = "../Music") -> Path:
+    def export_m3u_playlist(
+        playlist_name: str,
+        tracks: list[dict[str, Any]],
+        dest_file: Path,
+        relative_prefix: str = "../Music",
+        override_filenames: Optional[dict[int, str]] = None,
+    ) -> Path:
         """Schreibt eine kompatible .m3u8 Playlist (z. B. für VLC / foobar2000 auf iOS)."""
         dest_file.parent.mkdir(parents=True, exist_ok=True)
         lines = ["#EXTM3U", f"#PLAYLIST:{playlist_name}"]
@@ -201,7 +620,8 @@ class MediaLibraryManager:
             dur = int(round(float(t.get("duration_sec") or 0)))
             artist = t.get("artist") or "Unknown"
             title = t.get("title") or Path(t["file_path"]).stem
-            src_name = Path(t["file_path"]).name
+            tid = int(t.get("id") or 0)
+            src_name = (override_filenames or {}).get(tid) or Path(t["file_path"]).name
             safe_artist = "".join(c if c not in '/\\:*?"<>|' else "_" for c in artist).strip() or "Unknown"
             safe_album = "".join(c if c not in '/\\:*?"<>|' else "_" for c in (t.get("album") or "Unknown")).strip() or "Unknown"
             rel_path = f"{relative_prefix}/{safe_artist}/{safe_album}/{src_name}"

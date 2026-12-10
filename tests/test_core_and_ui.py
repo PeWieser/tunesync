@@ -252,3 +252,204 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
     assert len(plan["episodes"]) == 10
     res = sync_mgr.sync_device(dev_chg)
     assert res["copied"] == 10
+
+
+def test_v12_smart_playlists_and_tag_editor_id3_roundtrip(tmp_path: Path) -> None:
+    db = Database(tmp_path / "v12_smart.db")
+    lib = MediaLibraryManager(db, artwork_dir=tmp_path / "art")
+
+    # 3 MP3-Dateien erzeugen, per Strg+I-Logik (update_track_and_tags) echte ID3v2-Tags + Lyrics schreiben
+    s1 = tmp_path / "rock_hit.mp3"
+    s2 = tmp_path / "jazz_smooth.mp3"
+    s3 = tmp_path / "rock_classic.mp3"
+    for p in (s1, s2, s3):
+        p.write_bytes(b"\xff\xfb\x90\x64" + b"\x00" * 512)
+
+    t1 = lib.import_file(s1)
+    t2 = lib.import_file(s2)
+    t3 = lib.import_file(s3)
+    assert t1 and t2 and t3
+
+    ok1, _ = lib.update_track_and_tags(
+        t1,
+        {
+            "title": "Thunder Road",
+            "artist": "The E-Street",
+            "album": "Born To Run",
+            "genre": "Rock",
+            "year": 1975,
+            "rating": 5,
+            "lyrics": "The screen door slams...",
+            "comment": "Remastered",
+        },
+    )
+    assert ok1
+    lib.update_track_and_tags(
+        t2,
+        {"title": "Blue in Green", "artist": "Miles Davis", "album": "Kind of Blue", "genre": "Jazz", "year": 1959, "rating": 5},
+    )
+    lib.update_track_and_tags(
+        t3,
+        {"title": "Garage Demo", "artist": "Indie Kids", "album": "EP", "genre": "Rock", "year": 2022, "rating": 2},
+    )
+
+    # Prüfe Mutagen-Roundtrip direkt aus Datei
+    from tunesync.core.library import extract_media_metadata
+
+    reread = extract_media_metadata(s1)
+    assert reread["title"] == "Thunder Road"
+    assert reread["artist"] == "The E-Street"
+    assert reread["genre"] == "Rock"
+    assert reread["year"] == 1975
+    assert "screen door" in reread["lyrics"]
+
+    # Smart Playlist: Genre enthält 'Rock' UND Wertung >= 4
+    smart_id = db.create_smart_playlist(
+        "Rock Favoriten 4+",
+        {
+            "match": "all",
+            "rules": [
+                {"field": "genre", "op": "contains", "value": "Rock"},
+                {"field": "rating", "op": "gte", "value": "4"},
+            ],
+            "limit": 10,
+            "sort_by": "highest_rated",
+        },
+    )
+    matched = db.list_tracks(playlist_id=smart_id)
+    assert len(matched) == 1
+    assert matched[0]["title"] == "Thunder Road"
+
+    pls = {p["id"]: p for p in db.list_playlists()}
+    assert pls[smart_id]["track_count"] == 1
+
+
+def test_v12_two_way_status_sync_vlc_sqlite_and_deleted_episode(tmp_path: Path) -> None:
+    import sqlite3
+
+    db = Database(tmp_path / "twoway.db")
+    lib = MediaLibraryManager(db)
+    pod_engine = PodcastEngine(db, download_root=tmp_path / "pod_dl")
+    sync_mgr = AppleDeviceManager(db)
+
+    song = tmp_path / "Anthem.mp3"
+    song.write_bytes(b"MP3-DATA-ANTHEM")
+    tid = lib.import_file(song)
+    assert tid is not None
+
+    ep_a = tmp_path / "ep_alpha.mp3"
+    ep_b = tmp_path / "ep_beta.mp3"
+    ep_a.write_bytes(b"ALPHA-AUDIO")
+    ep_b.write_bytes(b"BETA-AUDIO")
+    rss = tmp_path / "twoway_pod.xml"
+    rss.write_text(
+        f"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Linux ZweiWege</title>
+        <item><guid>a</guid><title>Alpha Folge</title>
+        <pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate>
+        <enclosure url="{ep_a}" length="11" type="audio/mpeg"/></item>
+        <item><guid>b</guid><title>Beta Folge</title>
+        <pubDate>Tue, 08 Dec 2026 12:00:00 GMT</pubDate>
+        <enclosure url="{ep_b}" length="10" type="audio/mpeg"/></item>
+        </channel></rss>""",
+        encoding="utf-8",
+    )
+    sub = pod_engine.subscribe(str(rss), auto_download=True, keep_rule="all", download_latest_count=2)
+
+    afc_dir = tmp_path / "iphone_twoway_afc"
+    dev = AppleDevice(
+        udid="SIM-TWOWAY-IPHONE",
+        name="ZweiWege iPhone",
+        device_class="ios_modern",
+        mount_point=str(afc_dir),
+    )
+    db.get_or_create_device_profile(dev.udid, dev.name, "ios_modern")
+
+    # 1. Erster Sync: Song + beide ungespielte Podcast-Episoden landen auf dem iPhone
+    r1 = sync_mgr.sync_device(dev)
+    assert r1["copied"] == 3
+    sync_root = Path(r1["target_path"])
+    synced_pod_files = sorted(sync_root.joinpath("Podcasts").rglob("*.mp3"))
+    assert len(synced_pod_files) == 2
+
+    # 2. Simuliere Nutzung auf dem iPhone:
+    #    a) Nutzer löscht 'Alpha Folge' in VLC auf dem iPhone -> muss beim nächsten Sync in TuneSync als gespielt gelten!
+    alpha_on_dev = [f for f in synced_pod_files if "Alpha" in f.name or "alpha" in f.name.lower()][0]
+    beta_on_dev = [f for f in synced_pod_files if f != alpha_on_dev][0]
+    alpha_on_dev.unlink()
+
+    #    b) VLC schreibt in seine MediaLibrary.sqlite, dass 'Beta Folge' zu 96% gehört wurde und 'Anthem.mp3' 4x gespielt wurde
+    vlc_db_path = afc_dir / "org.videolan.vlc-ios" / "MediaLibrary.sqlite"
+    with sqlite3.connect(vlc_db_path) as vconn:
+        vconn.execute("CREATE TABLE ZMOVIE (Z_PK INTEGER PRIMARY KEY, ZPLAYCOUNT INT, ZLASTPOSITION REAL, ZDURATION REAL)")
+        vconn.execute("CREATE TABLE ZFILE (Z_PK INTEGER PRIMARY KEY, ZPATH TEXT, ZMOVIE INT)")
+        vconn.execute("INSERT INTO ZMOVIE VALUES (1, 1, 0.96, 1800.0)")
+        vconn.execute("INSERT INTO ZFILE VALUES (1, ?, 1)", (f"TuneSync/Podcasts/{beta_on_dev.name}",))
+        vconn.execute("INSERT INTO ZMOVIE VALUES (2, 4, 0.5, 210.0)")
+        vconn.execute("INSERT INTO ZFILE VALUES (2, 'TuneSync/Music/Anthem.mp3', 2)")
+
+    # 3. Zweiter Sync: Zwei-Wege-Status-Sync zieht beide Episoden als gespielt + erhöht Play-Count von Anthem auf 4!
+    r2 = sync_mgr.sync_device(dev)
+    assert r2["two_way"]["episodes_marked_played"] == 2
+    assert r2["two_way"]["tracks_updated"] == 1
+
+    updated_track = db.get_track(tid)
+    assert updated_track is not None and updated_track["play_count"] == 4
+    eps_after = db.list_episodes(podcast_id=sub["podcast_id"])
+    assert all(e["played"] == 1 for e in eps_after)
+
+
+def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> None:
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.player import ITUNES_EQ_PRESETS, AudioPlayerBackend
+    from tunesync.ui.equalizer_dialog import EqualizerDialog
+    from tunesync.ui.main_window import TuneSyncMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    db = Database(tmp_path / "v12_ui.db")
+
+    # 2 Alben in verschiedenen Genres für den 3-Spalten-Browser einfügen
+    db.upsert_track(
+        {"file_path": str(tmp_path / "a.mp3"), "title": "Song A", "artist": "Artist 1", "album": "Album X", "genre": "Electronic"}
+    )
+    db.upsert_track(
+        {"file_path": str(tmp_path / "b.mp3"), "title": "Song B", "artist": "Artist 2", "album": "Album Y", "genre": "Jazz"}
+    )
+
+    player = AudioPlayerBackend()
+    player.set_playback_rate(1.5)
+    assert player.playback_rate == 1.5
+    player.set_equalizer("Rock", ITUNES_EQ_PRESETS["Rock"], crossfade_sec=4)
+    af = player.build_ffmpeg_audio_filter()
+    assert "equalizer=" in af and "atempo=1.50" in af
+
+    win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    win.show()
+    app.processEvents()
+
+    # 3-Spalten-Browser einschalten und nach Genre 'Jazz' filtern
+    win.toggle_column_browser(True)
+    app.processEvents()
+    assert win.column_browser_frame.isVisible()
+    assert win.col_genres_list.count() == 3  # Alle + Electronic + Jazz
+    # Zeile 2 = Jazz auswählen
+    win.col_genres_list.setCurrentRow(2)
+    app.processEvents()
+    assert len(win._displayed_tracks) == 1
+    assert win._displayed_tracks[0]["genre"] == "Jazz"
+
+    # Equalizer-Dialog instanziieren
+    eq_dlg = EqualizerDialog(db, win.player, win)
+    assert len(eq_dlg.current_gains()) == 10
+    eq_dlg.close()
+
+    # DCIM-Import & Backup-Restore im Simulationsmodus prüfen
+    sim_dev = list(win._devices_by_udid.values())[0]
+    ok_dcim, cnt_dcim, _ = win.sync_mgr.import_dcim_photos(sim_dev, tmp_path / "dcim_out")
+    assert ok_dcim and cnt_dcim >= 1
+    ok_bak, _ = win.sync_mgr.create_ios_backup(sim_dev.udid, tmp_path / "bak_dir")
+    assert ok_bak
+    ok_res, _ = win.sync_mgr.restore_ios_backup(sim_dev.udid, tmp_path / "bak_dir")
+    assert ok_res
+
+    win.close()

@@ -150,6 +150,15 @@ class Database:
                     files_removed INTEGER DEFAULT 0,
                     summary TEXT DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS device_synced_items (
+                    udid TEXT NOT NULL,
+                    item_type TEXT NOT NULL,          -- 'episode' oder 'track'
+                    item_id INTEGER NOT NULL,
+                    device_rel_path TEXT NOT NULL,
+                    synced_at TEXT NOT NULL,
+                    PRIMARY KEY (udid, item_type, item_id)
+                );
                 """
             )
             # Standard-Einstellungen initialisieren
@@ -160,16 +169,31 @@ class Database:
                 "music_watch_dirs": json.dumps([str(Path.home() / "Music")]),
                 "auto_sync_devices": "1",
                 "close_to_tray": "1",
+                "eq_preset": "Flat",
+                "eq_bands_json": json.dumps([0] * 10),
+                "crossfade_sec": "0",
             }
             for k, v in defaults.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                     (k, v),
                 )
-            # Schema-Migration für Cover-Art Spalte in tracks (v1.1+)
+            # Schema-Migrationen (v1.1 & v1.2)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(tracks)").fetchall()}
             if "artwork_path" not in cols:
                 conn.execute("ALTER TABLE tracks ADD COLUMN artwork_path TEXT DEFAULT ''")
+            if "lyrics" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN lyrics TEXT DEFAULT ''")
+            if "comment" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN comment TEXT DEFAULT ''")
+
+            dev_cols = {r["name"] for r in conn.execute("PRAGMA table_info(device_profiles)").fetchall()}
+            if "two_way_status_sync" not in dev_cols:
+                conn.execute("ALTER TABLE device_profiles ADD COLUMN two_way_status_sync INTEGER DEFAULT 1")
+            if "transcode_for_device" not in dev_cols:
+                conn.execute("ALTER TABLE device_profiles ADD COLUMN transcode_for_device INTEGER DEFAULT 0")
+            if "transcode_bitrate_kbps" not in dev_cols:
+                conn.execute("ALTER TABLE device_profiles ADD COLUMN transcode_bitrate_kbps INTEGER DEFAULT 192")
 
     @staticmethod
     def now_iso() -> str:
@@ -243,6 +267,14 @@ class Database:
         playlist_id: Optional[int] = None,
         only_checked: bool = False,
     ) -> list[dict[str, Any]]:
+        if playlist_id is not None:
+            pl = self.get_playlist(playlist_id)
+            if pl and pl.get("is_smart"):
+                res = self.evaluate_smart_playlist(playlist_id, search=search)
+                if only_checked:
+                    res = [t for t in res if t.get("checked")]
+                return res
+
         query = "SELECT t.* FROM tracks t "
         params: list[Any] = []
         where: list[str] = []
@@ -320,18 +352,170 @@ class Database:
                 (self.now_iso(), track_id),
             )
 
+    def get_track(self, track_id: int) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+            return dict(row) if row else None
+
+    def update_track_metadata(self, track_id: int, fields: dict[str, Any]) -> None:
+        """Aktualisiert Titel-Informationen (Strg+I Dialog) in der SQLite-Datenbank."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE tracks
+                SET title = ?, artist = ?, album = ?, album_artist = ?,
+                    genre = ?, year = ?, track_number = ?, rating = ?,
+                    lyrics = ?, comment = ?,
+                    artwork_path = CASE WHEN ? != '' THEN ? ELSE artwork_path END
+                WHERE id = ?
+                """,
+                (
+                    fields.get("title") or "Unbekannter Titel",
+                    fields.get("artist") or "Unbekannter Künstler",
+                    fields.get("album") or "Unbekanntes Album",
+                    fields.get("album_artist") or "",
+                    fields.get("genre") or "",
+                    int(fields.get("year") or 0),
+                    int(fields.get("track_number") or 0),
+                    max(0, min(5, int(fields.get("rating") or 0))),
+                    fields.get("lyrics") or "",
+                    fields.get("comment") or "",
+                    fields.get("artwork_path") or "",
+                    fields.get("artwork_path") or "",
+                    track_id,
+                ),
+            )
+
+    def set_track_play_count(self, track_id: int, new_count: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tracks SET play_count = ?, last_played_at = ? WHERE id = ?",
+                (max(0, int(new_count)), self.now_iso(), track_id),
+            )
+
     def delete_track(self, track_id: int) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
 
-    # ---------------- Playlists ----------------
+    # ---------------- Playlists & Intelligente Wiedergabelisten (Smart Playlists) ----------------
     def create_playlist(self, name: str) -> int:
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO playlists (name, created_at) VALUES (?, ?) RETURNING id",
+                "INSERT INTO playlists (name, is_smart, smart_rules_json, created_at) VALUES (?, 0, '{}', ?) RETURNING id",
                 (name.strip() or "Neue Wiedergabeliste", self.now_iso()),
             )
             return int(cur.fetchone()["id"])
+
+    def create_smart_playlist(self, name: str, rules_payload: dict[str, Any]) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO playlists (name, is_smart, smart_rules_json, created_at) VALUES (?, 1, ?, ?) RETURNING id",
+                (name.strip() or "Intelligente Liste", json.dumps(rules_payload), self.now_iso()),
+            )
+            return int(cur.fetchone()["id"])
+
+    def update_smart_playlist(self, playlist_id: int, name: str, rules_payload: dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE playlists SET name = ?, is_smart = 1, smart_rules_json = ? WHERE id = ?",
+                (name.strip(), json.dumps(rules_payload), playlist_id),
+            )
+
+    def get_playlist(self, playlist_id: int) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+            return dict(row) if row else None
+
+    def evaluate_smart_playlist(self, playlist_or_spec: int | dict[str, Any], search: str = "") -> list[dict[str, Any]]:
+        """Wertet eine Intelligente Wiedergabeliste (ID oder Regel-Dict) dynamisch gegen alle Tracks aus."""
+        if isinstance(playlist_or_spec, dict):
+            spec = playlist_or_spec
+        else:
+            pl = self.get_playlist(int(playlist_or_spec))
+            if not pl or not pl.get("is_smart"):
+                return self.list_tracks(playlist_id=int(playlist_or_spec), search=search)
+            spec = json.loads(pl.get("smart_rules_json") or "{}")
+
+        match_mode = spec.get("match", "all")  # "all" (UND) oder "any" (ODER)
+        rules: list[dict[str, Any]] = spec.get("rules", [])
+        limit_count = int(spec.get("limit") or 0)
+        sort_by = spec.get("sort_by", "recently_added")
+        only_chk = bool(spec.get("only_checked", False))
+
+        candidates = self.list_tracks(search=search, only_checked=only_chk)
+
+        def _check_rule(t: dict[str, Any], r: dict[str, Any]) -> bool:
+            field = r.get("field", "genre")
+            op = r.get("op", "contains")
+            val = r.get("value", "")
+
+            if field in ("title", "artist", "album", "genre", "media_kind"):
+                actual_s = str(t.get(field) or "").lower()
+                target_s = str(val).lower().strip()
+                if op == "contains":
+                    return target_s in actual_s
+                if op == "not_contains":
+                    return target_s not in actual_s
+                if op in ("is", "=="):
+                    return actual_s == target_s
+                if op in ("is_not", "!="):
+                    return actual_s != target_s
+                if op == "starts_with":
+                    return actual_s.startswith(target_s)
+                return True
+
+            if field in ("rating", "play_count", "year", "duration_sec", "bitrate_kbps"):
+                actual_n = float(t.get(field) or 0)
+                try:
+                    target_n = float(val)
+                except (ValueError, TypeError):
+                    target_n = 0.0
+                if op in (">=", "gte"):
+                    return actual_n >= target_n
+                if op in ("<=", "lte"):
+                    return actual_n <= target_n
+                if op in ("==", "is"):
+                    return actual_n == target_n
+                if op in ("!=", "is_not"):
+                    return actual_n != target_n
+                if op in (">", "gt"):
+                    return actual_n > target_n
+                if op in ("<", "lt"):
+                    return actual_n < target_n
+            return True
+
+        matched: list[dict[str, Any]] = []
+        for tr in candidates:
+            if not rules:
+                matched.append(tr)
+            elif match_mode == "any":
+                if any(_check_rule(tr, r) for r in rules):
+                    matched.append(tr)
+            else:
+                if all(_check_rule(tr, r) for r in rules):
+                    matched.append(tr)
+
+        if sort_by in ("rating_desc", "highest_rated"):
+            matched.sort(key=lambda x: (int(x.get("rating") or 0), int(x.get("play_count") or 0)), reverse=True)
+        elif sort_by == "most_played":
+            matched.sort(key=lambda x: int(x.get("play_count") or 0), reverse=True)
+        elif sort_by == "least_played":
+            matched.sort(key=lambda x: int(x.get("play_count") or 0))
+        elif sort_by == "year_desc":
+            matched.sort(key=lambda x: int(x.get("year") or 0), reverse=True)
+        elif sort_by in ("artist_asc", "artist"):
+            matched.sort(key=lambda x: (str(x.get("artist") or "").lower(), str(x.get("title") or "").lower()))
+        elif sort_by == "title":
+            matched.sort(key=lambda x: str(x.get("title") or "").lower())
+        elif sort_by == "random":
+            import random
+            random.shuffle(matched)
+        else:
+            matched.sort(key=lambda x: str(x.get("date_added") or x.get("added_at") or ""), reverse=True)
+
+        if limit_count > 0:
+            matched = matched[:limit_count]
+        return matched
 
     def list_playlists(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -341,10 +525,14 @@ class Database:
                 FROM playlists p
                 LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
                 GROUP BY p.id
-                ORDER BY p.name COLLATE NOCASE
+                ORDER BY p.is_smart DESC, p.name COLLATE NOCASE
                 """
             ).fetchall()
-            return [dict(r) for r in rows]
+            result = [dict(r) for r in rows]
+        for item in result:
+            if item.get("is_smart"):
+                item["track_count"] = len(self.evaluate_smart_playlist(int(item["id"])))
+        return result
 
     def delete_playlist(self, playlist_id: int) -> None:
         with self._connect() as conn:
@@ -616,7 +804,10 @@ class Database:
                     sync_podcasts = ?,
                     sync_podcasts_mode = ?,
                     selected_podcasts_json = ?,
-                    remove_played_podcasts_on_sync = ?
+                    remove_played_podcasts_on_sync = ?,
+                    two_way_status_sync = ?,
+                    transcode_for_device = ?,
+                    transcode_bitrate_kbps = ?
                 WHERE udid = ?
                 """,
                 (
@@ -629,8 +820,35 @@ class Database:
                     profile.get("sync_podcasts_mode", "unplayed"),
                     json.dumps(profile.get("selected_podcasts", [])),
                     1 if profile.get("remove_played_podcasts_on_sync", True) else 0,
+                    1 if profile.get("two_way_status_sync", True) else 0,
+                    1 if profile.get("transcode_for_device", False) else 0,
+                    int(profile.get("transcode_bitrate_kbps", 192)),
                     profile["udid"],
                 ),
+            )
+
+    # ---------------- Zwei-Wege-Sync-Manifest (Device Synced Items) ----------------
+    def list_device_synced_items(self, udid: str, item_type: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM device_synced_items WHERE udid = ? AND item_type = ?",
+                (udid, item_type),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def replace_device_synced_items(self, udid: str, item_type: str, entries: list[tuple[int, str]]) -> None:
+        now = self.now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM device_synced_items WHERE udid = ? AND item_type = ?",
+                (udid, item_type),
+            )
+            conn.executemany(
+                """
+                INSERT INTO device_synced_items (udid, item_type, item_id, device_rel_path, synced_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [(udid, item_type, int(item_id), rel_p, now) for item_id, rel_p in entries],
             )
 
     def record_sync_log(
