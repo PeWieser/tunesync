@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Installiert TuneSync direkt aus dem Quellbaum auf Ubuntu / Debian / Linux Mint.
+# Empfohlen ist das Flatpak (siehe README) – dieses Skript ist der klassische Weg.
+
+APP_ID="io.github.PeWieser.TuneSync"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
 echo "=== TuneSync für Ubuntu / Debian / Linux Mint installieren ==="
 
-echo "[1/3] Installiere benötigte Systempakete (PyQt6, libimobiledevice, ifuse, libgpod, Audio-Codecs)..."
+echo "[1/3] Installiere benötigte Systempakete (PyQt6, libimobiledevice, ifuse, Audio-Codecs)..."
 sudo apt-get update
 sudo apt-get install -y \
   python3 \
@@ -24,12 +30,11 @@ sudo apt-get install -y \
   ffmpeg \
   cdparanoia
 
-# Optional python3-gpod für klassische iPods (falls in den Paketquellen der Ubuntu-Version enthalten)
+# Optional libgpod für klassische iPods (nicht in jeder Ubuntu-Version enthalten)
 sudo apt-get install -y libgpod4 libgpod-common python3-gpod 2>/dev/null || \
-  echo "Hinweis: libgpod4 installiert (oder optional). Klassische iPods und moderne iPhones sind bereit."
+  echo "Hinweis: libgpod ist optional und für klassische iPods gedacht."
 
 echo "[2/3] Installiere TuneSync-Anwendung nach /opt/tunesync ..."
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 sudo mkdir -p /opt/tunesync
 sudo cp -r "${SCRIPT_DIR}/tunesync" "${SCRIPT_DIR}/assets" /opt/tunesync/
 
@@ -41,20 +46,13 @@ EOF
 sudo chmod +x /usr/local/bin/tunesync
 
 echo "[3/3] Erstelle Desktop-Starter im Anwendungsmenü..."
-sudo cp /opt/tunesync/assets/tunesync.svg /usr/share/icons/hicolor/scalable/apps/tunesync.svg 2>/dev/null || true
-sudo tee /usr/share/applications/tunesync.desktop >/dev/null <<'EOF'
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=TuneSync
-GenericName=Medien, Podcasts & Apple-Geräte-Sync
-Comment=iTunes-ähnliche Medienverwaltung, Podcast-Client und Apple-Sync für Linux
-Exec=/usr/local/bin/tunesync
-Icon=/opt/tunesync/assets/tunesync.svg
-Terminal=false
-Categories=AudioVideo;Audio;Player;
-Keywords=iTunes;iPhone;iPod;Podcast;Sync;Apple;Music;
-EOF
+sudo install -Dm644 "${SCRIPT_DIR}/flatpak/${APP_ID}.svg" \
+  "/usr/share/icons/hicolor/scalable/apps/${APP_ID}.svg"
+sudo install -Dm644 "${SCRIPT_DIR}/flatpak/${APP_ID}.desktop" \
+  "/usr/share/applications/${APP_ID}.desktop"
+sudo install -Dm644 "${SCRIPT_DIR}/flatpak/${APP_ID}.metainfo.xml" \
+  "/usr/share/metainfo/${APP_ID}.metainfo.xml"
+sudo update-desktop-database 2>/dev/null || true
 
 echo ""
-echo "Installation abgeschlossen. Starte die Anwendung über das App-Menü ('TuneSync') oder per Terminal mit: tunesync"
+echo "Installation abgeschlossen. Starte TuneSync über das App-Menü oder mit: tunesync"

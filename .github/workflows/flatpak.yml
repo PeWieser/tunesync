@@ -1,0 +1,190 @@
+name: Flatpak
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APP_ID: io.github.PeWieser.TuneSync
+  MANIFEST: io.github.PeWieser.TuneSync.json
+
+jobs:
+  tests:
+    name: Tests und Vorprüfung
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Qt- und Prüfwerkzeuge installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon0 libgl1 libegl1 libdbus-1-3 libfontconfig1 desktop-file-utils
+
+      - name: Python-Abhängigkeiten
+        run: pip install PyQt6 pytest requests mutagen feedparser
+
+      - name: Manifest, AppStream und Desktop-Datei prüfen
+        run: python3 packaging/validate_flatpak.py
+
+      - name: desktop-file-validate
+        run: desktop-file-validate "flatpak/${APP_ID}.desktop"
+
+      - name: Tests (headless)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest tests -q
+
+  lint:
+    name: Flathub-Linter
+    needs: tests
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-builder-lint:latest
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: flatpak-builder-lint manifest
+        run: flatpak-builder-lint manifest "${MANIFEST}" || true
+
+      - name: flatpak-builder-lint appstream
+        run: flatpak-builder-lint appstream "flatpak/${APP_ID}.metainfo.xml"
+
+  flatpak:
+    name: Bundle bauen (${{ matrix.arch }})
+    needs: tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    container:
+      image: ghcr.io/flathub-infra/flatpak-builder:latest
+      options: --privileged
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runtime installieren
+        run: |
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y flathub org.kde.Platform//6.11 org.kde.Sdk//6.11 com.riverbankcomputing.PyQt.BaseApp//6.11
+
+      - name: Bundle bauen
+        uses: flathub-infra/flatpak-github-actions/flatpak-builder@master
+        with:
+          bundle: TuneSync-${{ matrix.arch }}.flatpak
+          manifest-path: ${{ env.MANIFEST }}
+          arch: ${{ matrix.arch }}
+          cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('io.github.PeWieser.TuneSync.json', 'flatpak/python3-dependencies.json') }}
+          run-tests: false
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TuneSync-${{ matrix.arch }}
+          path: TuneSync-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+
+  repo:
+    name: Eigenes Flatpak-Repository veröffentlichen
+    needs: flatpak
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-builder:latest
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: bundles
+          pattern: TuneSync-*
+          merge-multiple: true
+
+      - name: Bundles ins Repository importieren
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          set -e
+          mkdir -p public/repo
+
+          if [ -n "${GPG_PRIVATE_KEY}" ]; then
+            base64 -d <<< "${GPG_PRIVATE_KEY}" | gpg --batch --import
+            KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')"
+            echo "Signiere mit Schlüssel ${KEY_ID}"
+            export SIGN_ARGS="--gpg-sign=${KEY_ID} --gpg-homedir=${GNUPGHOME:-$HOME/.gnupg}"
+            gpg --armor --export "${KEY_ID}" > public/repo/tunesync.gpg
+          else
+            echo "Kein GPG_PRIVATE_KEY gesetzt: Repository wird unsigniert veröffentlicht."
+            export SIGN_ARGS=""
+          fi
+
+          for bundle in bundles/*.flatpak; do
+            echo "Importiere ${bundle}"
+            flatpak build-import-bundle ${SIGN_ARGS} public/repo "${bundle}"
+          done
+
+          flatpak build-update-repo ${SIGN_ARGS} \
+            --title="TuneSync" \
+            --comment="TuneSync – Mediathek und Apple-Geräte-Sync" \
+            --default-branch=stable \
+            public/repo
+
+      - name: .flatpakrepo, Signaturschlüssel und Startseite erzeugen
+        run: |
+          set -e
+          GPGKEY_B64=""
+          if [ -f public/repo/tunesync.gpg ]; then
+            GPGKEY_B64="$(base64 -w0 public/repo/tunesync.gpg)"
+          fi
+
+          REPO_URL="https://pewieser.github.io/tunesync/repo/"
+          {
+            echo "[Flatpak Repo]"
+            echo "Title=TuneSync"
+            echo "Url=${REPO_URL}"
+            echo "Homepage=https://github.com/PeWieser/tunesync"
+            echo "Comment=Mediathek, Podcast-Client und Apple-Geraete-Sync fuer Linux"
+            echo "Description=Offizielles TuneSync-Repository, gebaut mit GitHub Actions"
+            # Der GPG-Schluessel muss einzeilig und ohne Header in der Datei stehen.
+            if [ -n "${GPGKEY_B64}" ]; then
+              echo "GPGKey=${GPGKEY_B64}"
+            fi
+          } > public/repo/tunesync.flatpakrepo
+
+          cat > public/index.html <<'HTML'
+          <!doctype html>
+          <html lang="de">
+          <meta charset="utf-8">
+          <title>TuneSync Flatpak Repository</title>
+          <style>body{font-family:system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
+          pre{background:#f4f4f5;padding:1rem;border-radius:.5rem;overflow-x:auto}</style>
+          <h1>TuneSync</h1>
+          <p>Mediathek, Podcast-Client und Apple-Geräte-Sync für Linux.</p>
+          <h2>Installation</h2>
+          <pre>flatpak remote-add --if-not-exists --user tunesync \
+            https://pewieser.github.io/tunesync/repo/tunesync.flatpakrepo
+          flatpak install --user tunesync io.github.PeWieser.TuneSync
+          flatpak run io.github.PeWieser.TuneSync</pre>
+          <p>Ohne GPG-Schlüssel im Repository zusätzlich <code>--no-gpg-verify</code> beim
+          <code>remote-add</code> verwenden.</p>
+          <p><a href="https://github.com/PeWieser/tunesync">Quellcode auf GitHub</a></p>
+          HTML
+
+      - name: Auf GitHub Pages veröffentlichen
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
+          keep_files: true

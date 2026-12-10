@@ -6,7 +6,21 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def _qt_available() -> bool:
+    """PyQt6 wird nur für UI-Tests benötigt; in nackten Containern fehlt sie oft."""
+    try:
+        from PyQt6.QtWidgets import QApplication  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+requires_qt = pytest.mark.skipif(not _qt_available(), reason="PyQt6 bzw. Qt-Bibliotheken nicht verfügbar")
 
 from tunesync.core.apple_sync import AppleDevice, AppleDeviceManager
 from tunesync.core.database import Database
@@ -138,6 +152,7 @@ def test_apple_device_sync_music_playlists_and_podcasts(tmp_path: Path) -> None:
     assert not any(target_root.joinpath("Podcasts").rglob("*Episode Eins*"))
 
 
+@requires_qt
 def test_gui_renders_offscreen(tmp_path: Path) -> None:
     from PyQt6.QtWidgets import QApplication
     from tunesync.ui.main_window import TuneSyncMainWindow
@@ -165,6 +180,7 @@ def test_gui_renders_offscreen(tmp_path: Path) -> None:
     win.close()
 
 
+@requires_qt
 def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> None:
     import time
     from PyQt6.QtWidgets import QApplication
@@ -397,6 +413,7 @@ def test_v12_two_way_status_sync_vlc_sqlite_and_deleted_episode(tmp_path: Path) 
     assert all(e["played"] == 1 for e in eps_after)
 
 
+@requires_qt
 def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> None:
     from PyQt6.QtWidgets import QApplication
     from tunesync.core.player import ITUNES_EQ_PRESETS, AudioPlayerBackend
@@ -453,37 +470,46 @@ def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> N
     win.close()
 
 
-def test_v20_flatpak_manifest_and_self_explanatory_icon_ui(tmp_path: Path) -> None:
+def test_flatpak_manifest_and_metadata() -> None:
+    """Prüft Manifest, Python-Quellen, Metainfo, Desktop-Datei und Icon ohne Qt."""
     import json
     import xml.etree.ElementTree as ET
-    from PyQt6.QtWidgets import QApplication
-    from tunesync.ui.main_window import TuneSyncMainWindow
 
     repo_root = Path(__file__).resolve().parent.parent
-    manifest_path = repo_root / "io.github.tunesync.TuneSync.json"
-    pydeps_path = repo_root / "flatpak" / "python3-dependencies.json"
-    metainfo_path = repo_root / "flatpak" / "io.github.tunesync.TuneSync.metainfo.xml"
-    desktop_path = repo_root / "flatpak" / "io.github.tunesync.TuneSync.desktop"
-    icon_path = repo_root / "flatpak" / "io.github.tunesync.TuneSync.svg"
-
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert manifest["app-id"] == "io.github.tunesync.TuneSync"
+    app_id = "io.github.PeWieser.TuneSync"
+    manifest = json.loads((repo_root / f"{app_id}.json").read_text(encoding="utf-8"))
+    assert manifest["id"] == app_id
     assert manifest["runtime"] == "org.kde.Platform"
+    assert manifest["runtime-version"] == "6.11"
     assert manifest["base"] == "com.riverbankcomputing.PyQt.BaseApp"
+    assert manifest["build-options"]["env"]["BASEAPP_REMOVE_WEBENGINE"] == "1"
     assert "--filesystem=/run/usbmuxd" in manifest["finish-args"]
     assert "--talk-name=org.freedesktop.Flatpak" in manifest["finish-args"]
 
-    pydeps = json.loads(pydeps_path.read_text(encoding="utf-8"))
+    pydeps = json.loads((repo_root / "flatpak" / "python3-dependencies.json").read_text(encoding="utf-8"))
     assert len(pydeps["sources"]) >= 8
     for src in pydeps["sources"]:
         assert len(src["sha256"]) == 64
+        assert src["url"].startswith("https://files.pythonhosted.org/")
 
-    tree = ET.parse(metainfo_path)
-    assert tree.getroot().findtext("id") == "io.github.tunesync.TuneSync"
-    assert desktop_path.is_file()
-    assert icon_path.is_file()
+    root = ET.parse(repo_root / "flatpak" / f"{app_id}.metainfo.xml").getroot()
+    assert root.findtext("id") == app_id
+    assert root.findtext("launchable") == f"{app_id}.desktop"
+    assert root.find("screenshots") is not None
+    assert root.find("releases") is not None
 
-    # Prüfe Icon-First-Toolbar (keine überflüssigen Button-Texte)
+    desktop = (repo_root / "flatpak" / f"{app_id}.desktop").read_text(encoding="utf-8")
+    assert f"Icon={app_id}" in desktop
+    assert "Exec=tunesync" in desktop
+    assert (repo_root / "flatpak" / f"{app_id}.svg").is_file()
+
+
+@requires_qt
+def test_v20_self_explanatory_icon_ui(tmp_path: Path) -> None:
+    """Icon-First-Oberfläche: keine überflüssigen Button-Texte."""
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.ui.main_window import TuneSyncMainWindow
+
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "v20.db")
     win = TuneSyncMainWindow(db=db, enable_demo_device=False)
@@ -508,6 +534,7 @@ def test_v20_flatpak_manifest_and_self_explanatory_icon_ui(tmp_path: Path) -> No
     win.close()
 
 
+@requires_qt
 def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Path, monkeypatch) -> None:
     import subprocess
     from PyQt6.QtWidgets import QApplication
@@ -675,6 +702,7 @@ def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Pat
     set_language("de")
 
 
+@requires_qt
 def test_v22_itunes_device_summary_multicover_multilang_and_accessibility_audit(tmp_path: Path, monkeypatch) -> None:
     from PyQt6.QtWidgets import QApplication
     from tunesync.core.i18n import set_language

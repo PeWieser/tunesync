@@ -1,0 +1,27 @@
+# Flatpak-Build-Artefakte
+.build/
+flatpak-build-dir/
+repo/
+*.flatpak
+*.flatpakrepo
+build-dir/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Debian-Paketbau
+debian-build/
+*.deb
+
+# Editoren / System
+.DS_Store
+*.swp
+
+google_drive/

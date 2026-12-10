@@ -2,4 +2,4 @@
 
 __version__ = "2.2.0"
 __app_name__ = "TuneSync"
-__app_id__ = "io.github.tunesync.TuneSync"
+__app_id__ = "io.github.PeWieser.TuneSync"

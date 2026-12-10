@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.PeWieser.TuneSync</id>
+  <name>TuneSync</name>
+  <summary>iTunes-style media library and Apple device sync</summary>
+  <summary xml:lang="de">Mediathek im iTunes-Stil und Apple-Geräte-Synchronisierung</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.pewieser">
+    <name>PeWieser</name>
+  </developer>
+  <launchable type="desktop-id">io.github.PeWieser.TuneSync.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+
+  <description>
+    <p>
+      TuneSync is a native desktop media library in the style of classic iTunes for Linux. It manages music, movies and videos, audiobooks and podcasts in a single collection, and synchronises media, playlists and playback state over USB with iPhones, iPads and classic iPods.
+    </p>
+    <p xml:lang="de">
+      TuneSync ist eine native Desktop-Mediathek im Stil des klassischen iTunes für Linux. Musik, Filme und Videos, Hörbücher und Podcasts werden in einer gemeinsamen Sammlung verwaltet; Medien, Wiedergabelisten und Wiedergabestatus werden per USB mit iPhones, iPads und klassischen iPods synchronisiert.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Music, movie, audiobook and podcast library with column browser, album grid, smart playlists, 10-band equalizer and playback speed control</li>
+      <li>Tag and artwork editor with online metadata lookup via MusicBrainz, Cover Art Archive, TheAudioDB, TMDB, OpenLibrary, Google Books and Apple Search, including multi-cover selection and multi-language results</li>
+      <li>Lossless metadata and cover writing with Mutagen and FFmpeg, including TV season and episode tags</li>
+      <li>Podcast directory search, RSS and OPML subscriptions, automatic background downloads and retention rules</li>
+      <li>Two-way USB synchronisation with iPhones and iPads via libimobiledevice and ifuse, app document sync, local backups, DCIM photo import, and classic iPod support</li>
+      <li>Fully bilingual interface in German and English</li>
+    </ul>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Device summary with capacity breakdown, backups and sync options</caption>
+      <caption xml:lang="de">Geräteübersicht mit Kapazitätsbalken, Backups und Synchronisierungsoptionen</caption>
+      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/01-geraeteuebersicht.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Podcast subscriptions with episode list, auto-download and retention rules</caption>
+      <caption xml:lang="de">Podcast-Abos mit Episodenliste, Auto-Download und Aufbewahrungsregeln</caption>
+      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/02-podcasts.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Four views: device summary, podcast workspace, metadata picker and podcast catalogue</caption>
+      <caption xml:lang="de">Vier Ansichten: Geräteübersicht, Podcast-Arbeitsbereich, Metadaten-Auswahl und Podcast-Katalog</caption>
+      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/03-funktionen.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Music library with column browser and cover artwork selection</caption>
+      <caption xml:lang="de">Musikmediathek mit Spaltenbrowser und Cover-Auswahl</caption>
+      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/04-metadaten-cover.png</image>
+    </screenshot>
+  </screenshots>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Video</category>
+    <category>Player</category>
+  </categories>
+
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>podcast</keyword>
+    <keyword>audiobook</keyword>
+    <keyword>video</keyword>
+    <keyword>ipod</keyword>
+    <keyword>iphone</keyword>
+    <keyword>ipad</keyword>
+    <keyword>sync</keyword>
+    <keyword>library</keyword>
+  </keywords>
+  <keywords xml:lang="de">
+    <keyword>Musik</keyword>
+    <keyword>Podcast</keyword>
+    <keyword>Hörbuch</keyword>
+    <keyword>Video</keyword>
+    <keyword>iPod</keyword>
+    <keyword>iPhone</keyword>
+    <keyword>iPad</keyword>
+    <keyword>Synchronisierung</keyword>
+    <keyword>Mediathek</keyword>
+  </keywords>
+
+  <url type="homepage">https://github.com/PeWieser/tunesync</url>
+  <url type="bugtracker">https://github.com/PeWieser/tunesync/issues</url>
+  <url type="vcs-browser">https://github.com/PeWieser/tunesync</url>
+  <url type="help">https://github.com/PeWieser/tunesync#readme</url>
+
+  <provides>
+    <binary>tunesync</binary>
+  </provides>
+
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </recommends>
+
+  <releases>
+    <release version="2.2.0" date="2026-12-10">
+      <description>
+        <p>iTunes-style device summary screen with segmented capacity bar, multi-cover and multi-language metadata picker, rounded modern controls, and a WCAG 2.1 AA accessibility and geometry audit.</p>
+        <p xml:lang="de">Geräteübersicht im iTunes-Stil mit segmentiertem Kapazitätsbalken, mehrsprachiger Metadaten- und Cover-Auswahl, modernen abgerundeten Bedienelementen sowie WCAG-2.1-AA-Prüfung von Kontrast und Geometrie.</p>
+      </description>
+    </release>
+    <release version="2.1.0" date="2026-12-09">
+      <description>
+        <p>Alternating row stripes, unified media and device hierarchy, bilingual interface, and online metadata and artwork lookup via TMDB, MusicBrainz, TheAudioDB, OpenLibrary, Google Books and Apple Search with lossless FFmpeg remuxing.</p>
+      </description>
+    </release>
+    <release version="2.0.0" date="2026-12-09">
+      <description>
+        <p>Flatpak packaging and an icon-first interface redesign.</p>
+      </description>
+    </release>
+  </releases>
+</component>

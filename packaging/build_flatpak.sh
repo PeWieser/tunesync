@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Baut das plattformübergreifende Flatpak-Bundle (io.github.tunesync.TuneSync.flatpak)
+# Baut das plattformübergreifende Flatpak-Bundle (io.github.PeWieser.TuneSync.flatpak)
 # für Ubuntu, Debian, Fedora, Arch, openSUSE, Linux Mint, SteamOS usw.
+#
+# Aufruf:  ./packaging/build_flatpak.sh [ausgabe.flatpak]
 
-APP_ID="io.github.tunesync.TuneSync"
-MANIFEST="io.github.tunesync.TuneSync.json"
+APP_ID="io.github.PeWieser.TuneSync"
+MANIFEST="io.github.PeWieser.TuneSync.json"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../pyproject.toml" | head -1)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 WORK_DIR="${FLATPAK_WORK_DIR:-/tmp/tunesync-flatpak-build}"
 BUILD_DIR="${WORK_DIR}/build-dir"
 REPO_DIR="${WORK_DIR}/repo"
-OUT_BUNDLE="${1:-${PROJECT_ROOT}/TuneSync-2.2.0.flatpak}"
+OUT_BUNDLE="${1:-${PROJECT_ROOT}/TuneSync-${VERSION}.flatpak}"
 
 if ! command -v flatpak >/dev/null 2>&1 || ! command -v flatpak-builder >/dev/null 2>&1; then
   echo "Fehler: 'flatpak' und 'flatpak-builder' werden benötigt."
@@ -37,6 +40,7 @@ cd "${PROJECT_ROOT}"
 flatpak-builder \
   --user \
   --force-clean \
+  --install-deps-from=flathub \
   --repo="${REPO_DIR}" \
   "${BUILD_DIR}" \
   "${MANIFEST}"

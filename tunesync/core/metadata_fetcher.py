@@ -16,7 +16,7 @@ import requests
 
 from .database import Database, default_data_dir
 
-USER_AGENT = "TuneSyncLinux/2.2.0 (https://github.com/tunesync/TuneSync)"
+USER_AGENT = "TuneSyncLinux/2.2.0 (https://github.com/PeWieser/tunesync)"
 
 # Unterstützte Metadaten-Sprachen für das Dropdown (inkl. "auto" = Systemsprache)
 METADATA_LANGUAGE_OPTIONS: list[tuple[str, str]] = [
