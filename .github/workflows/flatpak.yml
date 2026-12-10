@@ -121,6 +121,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Version ermitteln
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
+
       - name: Container vorbereiten
         run: |
           # Ohne machine-id kann rofiles-fuse keinen Bus oeffnen
@@ -146,7 +149,6 @@ jobs:
       - name: Bundle bauen
         env:
           ARCH: ${{ matrix.arch }}
-          VERSION: 2.2.0
         run: |
           set -eux
           flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -178,8 +180,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TuneSync-${{ matrix.arch }}
-          path: TuneSync-${{ matrix.arch }}.flatpak
+          name: TuneSync-${{ matrix.arch }}-bundle
+          path: TuneSync-*-${{ matrix.arch }}.flatpak
           if-no-files-found: error
 
   repo:
@@ -196,7 +198,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: bundles
-          pattern: TuneSync-*
+          pattern: TuneSync-*-bundle
           merge-multiple: true
 
       - name: Bundles ins Repository importieren
