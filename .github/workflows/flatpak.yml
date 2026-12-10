@@ -127,13 +127,21 @@ jobs:
           flatpak install -y flathub org.kde.Platform//6.11 org.kde.Sdk//6.11 com.riverbankcomputing.PyQt.BaseApp//6.11
 
       - name: Bundle bauen
-        uses: flathub-infra/flatpak-github-actions/flatpak-builder@master
-        with:
-          bundle: TuneSync-${{ matrix.arch }}.flatpak
-          manifest-path: ${{ env.MANIFEST }}
-          arch: ${{ matrix.arch }}
-          cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('io.github.PeWieser.TuneSync.json', 'flatpak/python3-dependencies.json') }}
-          run-tests: false
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: 2.2.0
+        run: |
+          set -eux
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder \
+            --force-clean \
+            --repo=repo \
+            --arch="${ARCH}" \
+            --install-deps-from=flathub \
+            build-dir "${MANIFEST}"
+          flatpak build-bundle --arch="${ARCH}" repo \
+            "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}"
+          ls -lh TuneSync-*.flatpak
 
       - uses: actions/upload-artifact@v4
         with:
