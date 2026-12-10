@@ -132,7 +132,7 @@ class TuneSyncMainWindow(QMainWindow):
         self._known_connected_udids: set[str] = set()
         self._current_view_mode: str = "music"
         self._music_display_style: str = "list"
-        self._podcast_display_style: str = "list"
+        self._podcast_display_style: str = "shows_list"
         self._album_filter: Optional[tuple[str, str]] = None
         self._column_browser_visible: bool = False
         self._col_genre_filter: Optional[str] = None
@@ -745,6 +745,14 @@ class TuneSyncMainWindow(QMainWindow):
         hl.setContentsMargins(18, 10, 18, 10)
         hl.setSpacing(6)
 
+        self.clear_pod_show_btn = QPushButton()
+        self.clear_pod_show_btn.setObjectName("IconBtn")
+        self.clear_pod_show_btn.setIcon(make_glyph_icon("back", "#3a3a3c", 15))
+        self.clear_pod_show_btn.setToolTip(tr("tip.back_albums"))
+        self.clear_pod_show_btn.setVisible(False)
+        self.clear_pod_show_btn.clicked.connect(self._back_to_podcast_shows_list)
+        hl.addWidget(self.clear_pod_show_btn)
+
         self.pod_header_lbl = QLabel("Podcasts")
         self.pod_header_lbl.setStyleSheet("font-size: 18px; font-weight: 700; color: #1d1d1f;")
         hl.addWidget(self.pod_header_lbl)
@@ -752,35 +760,45 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.only_unplayed_chk = QPushButton()
         self.only_unplayed_chk.setObjectName("SegBtn")
-        self.only_unplayed_chk.setIcon(make_glyph_icon("dot_unread", "#007aff", 14))
+        self.only_unplayed_chk.setIcon(make_glyph_icon("dot_unread", "#0066d6", 14))
         self.only_unplayed_chk.setIconSize(QSize(14, 14))
         self.only_unplayed_chk.setCheckable(True)
-        self.only_unplayed_chk.setToolTip("Nur ungespielte Folgen")
+        self.only_unplayed_chk.setToolTip(tr("tip.only_unplayed"))
         self.only_unplayed_chk.toggled.connect(lambda _: self.reload_podcast_view())
         hl.addWidget(self.only_unplayed_chk)
         hl.addSpacing(4)
+
+        self.btn_pod_shows = QPushButton()
+        self.btn_pod_shows.setObjectName("SegBtn")
+        self.btn_pod_shows.setIcon(make_glyph_icon("podcast_shows_list", "#3a3a3c", 16))
+        self.btn_pod_shows.setIconSize(QSize(16, 16))
+        self.btn_pod_shows.setCheckable(True)
+        self.btn_pod_shows.setChecked(True)
+        self.btn_pod_shows.setToolTip(tr("tip.pod_shows_list"))
 
         self.btn_pod_list = QPushButton()
         self.btn_pod_list.setObjectName("SegBtn")
         self.btn_pod_list.setIcon(make_glyph_icon("list_view", "#3a3a3c", 16))
         self.btn_pod_list.setIconSize(QSize(16, 16))
         self.btn_pod_list.setCheckable(True)
-        self.btn_pod_list.setChecked(True)
-        self.btn_pod_list.setToolTip("Folgenliste")
+        self.btn_pod_list.setToolTip(tr("tip.pod_ep_table"))
 
         self.btn_pod_grid = QPushButton()
         self.btn_pod_grid.setObjectName("SegBtn")
         self.btn_pod_grid.setIcon(make_glyph_icon("grid_view", "#3a3a3c", 16))
         self.btn_pod_grid.setIconSize(QSize(16, 16))
         self.btn_pod_grid.setCheckable(True)
-        self.btn_pod_grid.setToolTip("Sendungen")
+        self.btn_pod_grid.setToolTip(tr("tip.pod_grid"))
 
         pgrp = QButtonGroup(self)
         pgrp.setExclusive(True)
+        pgrp.addButton(self.btn_pod_shows)
         pgrp.addButton(self.btn_pod_list)
         pgrp.addButton(self.btn_pod_grid)
+        self.btn_pod_shows.clicked.connect(lambda: self.set_podcast_display_style("shows_list"))
         self.btn_pod_list.clicked.connect(lambda: self.set_podcast_display_style("list"))
         self.btn_pod_grid.clicked.connect(lambda: self.set_podcast_display_style("grid"))
+        hl.addWidget(self.btn_pod_shows)
         hl.addWidget(self.btn_pod_list)
         hl.addWidget(self.btn_pod_grid)
         hl.addSpacing(6)
@@ -912,6 +930,20 @@ class TuneSyncMainWindow(QMainWindow):
         self.podcast_grid.itemDoubleClicked.connect(self._on_podcast_grid_double_clicked)
         self.podcast_view_stack.addWidget(self.podcast_grid)
 
+        # Seite 2 im Podcast-Stack: Originale iTunes-Podcast-Sendungsliste (Cover + Neueste Folge + Beschreibung)
+        self.podcast_shows_list = QListWidget()
+        self.podcast_shows_list.setObjectName("PodcastShowsList")
+        self.podcast_shows_list.setAlternatingRowColors(True)
+        self.podcast_shows_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.podcast_shows_list.setSpacing(0)
+        self.podcast_shows_list.setStyleSheet(
+            "QListWidget#PodcastShowsList { background: #ffffff; alternate-background-color: #f4f6fa; border: none; outline: 0; }"
+            "QListWidget#PodcastShowsList::item { border-bottom: 1px solid #e6e6ee; padding: 0px; }"
+            "QListWidget#PodcastShowsList::item:selected { background-color: #e8f1ff; }"
+        )
+        self.podcast_shows_list.itemDoubleClicked.connect(self._on_podcast_show_row_double_clicked)
+        self.podcast_view_stack.addWidget(self.podcast_shows_list)
+
         v.addWidget(self.podcast_view_stack, 1)
         return page
 
@@ -986,6 +1018,8 @@ class TuneSyncMainWindow(QMainWindow):
         if cat == "media":
             if val == "podcasts":
                 self._current_podcast_id = None
+                if self._podcast_display_style == "list":
+                    self.set_podcast_display_style("shows_list")
                 self.show_podcast_view(None)
             else:
                 self._current_playlist_id = None
@@ -1019,10 +1053,17 @@ class TuneSyncMainWindow(QMainWindow):
 
     def set_podcast_display_style(self, style: str) -> None:
         self._podcast_display_style = style
+        self.btn_pod_shows.setChecked(style == "shows_list")
         self.btn_pod_list.setChecked(style == "list")
         self.btn_pod_grid.setChecked(style == "grid")
-        self.podcast_view_stack.setCurrentIndex(1 if style == "grid" else 0)
+        idx_map = {"list": 0, "grid": 1, "shows_list": 2}
+        self.podcast_view_stack.setCurrentIndex(idx_map.get(style, 2))
         self.reload_podcast_view()
+
+    def _back_to_podcast_shows_list(self) -> None:
+        self._current_podcast_id = None
+        self.clear_pod_show_btn.setVisible(False)
+        self.set_podcast_display_style("shows_list")
 
     def _clear_album_filter(self) -> None:
         self._album_filter = None
@@ -1280,9 +1321,19 @@ class TuneSyncMainWindow(QMainWindow):
         self.reload_podcast_view()
 
     def reload_podcast_view(self) -> None:
+        self.clear_pod_show_btn.setVisible(self._current_podcast_id is not None and self._podcast_display_style == "list")
+
+        if self._podcast_display_style == "shows_list":
+            self.pod_header_lbl.setText(tr("sidebar.podcasts"))
+            self.pod_settings_bar.setVisible(False)
+            self.podcast_view_stack.setCurrentIndex(2)
+            self._populate_podcast_shows_rich_list()
+            return
+
         if self._podcast_display_style == "grid":
             self.pod_header_lbl.setText(tr("sidebar.podcasts"))
             self.pod_settings_bar.setVisible(False)
+            self.podcast_view_stack.setCurrentIndex(1)
             pods = self.db.list_podcasts()
             q = self.search_box.text().strip().lower()
             if q:
@@ -1375,6 +1426,177 @@ class TuneSyncMainWindow(QMainWindow):
         if pid is not None:
             self._current_podcast_id = int(pid)
             self.set_podcast_display_style("list")
+
+    def _on_podcast_show_row_double_clicked(self, item: QListWidgetItem) -> None:
+        pid = item.data(Qt.ItemDataRole.UserRole)
+        if pid is not None:
+            self._current_podcast_id = int(pid)
+            self.set_podcast_display_style("list")
+
+    def _play_podcast_episode_by_dict(self, ep: dict[str, Any], artwork_local: str = "") -> None:
+        src = (
+            ep["local_path"]
+            if (ep.get("downloaded") and ep.get("local_path") and Path(ep["local_path"]).exists())
+            else ep["audio_url"]
+        )
+        self._playing_episode_id = int(ep["id"])
+        self._set_now_playing_ui(ep["title"], ep.get("podcast_title") or "", artwork_local)
+        self.player.play_source(src, float(ep.get("duration_sec") or 0), float(ep.get("playback_position_sec") or 0))
+
+    def _populate_podcast_shows_rich_list(self) -> None:
+        """Baut die klassische iTunes-Podcast-Listenansicht auf:
+        Großes Cover links · Sendungstitel, Autor & Ungespielt-Badge · Neueste Folge (Datum + Dauer) · Beschreibung + Direkt-Play."""
+        pods = self.db.list_podcasts()
+        q = self.search_box.text().strip().lower()
+        if q:
+            pods = [
+                p
+                for p in pods
+                if q in p["title"].lower()
+                or q in (p.get("author") or "").lower()
+                or q in (p.get("description") or "").lower()
+            ]
+        if self.only_unplayed_chk.isChecked():
+            pods = [p for p in pods if int(p.get("unplayed_count") or 0) > 0]
+
+        self.podcast_shows_list.clear()
+        for pod in pods:
+            pid = int(pod["id"])
+            eps = self.db.list_episodes(podcast_id=pid, only_unplayed=self.only_unplayed_chk.isChecked())
+            if not eps:
+                eps = self.db.list_episodes(podcast_id=pid)
+            latest_ep = eps[0] if eps else None
+
+            row_widget = QWidget()
+            row_widget.setStyleSheet("background: transparent;")
+            h = QHBoxLayout(row_widget)
+            h.setContentsMargins(18, 13, 18, 13)
+            h.setSpacing(16)
+
+            # 1. Großes Podcast-Cover links (88x88 px, abgerundet wie in iTunes)
+            art_path = pod.get("artwork_local") or ""
+            cov_lbl = QLabel(row_widget)
+            cov_lbl.setFixedSize(88, 88)
+            cov_lbl.setPixmap(
+                make_cover_pixmap(pod["title"], pod.get("author") or "", art_path, size=88, radius=10)
+            )
+            h.addWidget(cov_lbl, 0, Qt.AlignmentFlag.AlignTop)
+
+            # 2. Mittlere Spalte: Sendung + Autor + Neueste Folge + Beschreibung
+            mid_v = QVBoxLayout()
+            mid_v.setContentsMargins(0, 0, 0, 0)
+            mid_v.setSpacing(4)
+
+            top_line = QHBoxLayout()
+            top_line.setSpacing(8)
+            show_title_lbl = QLabel(pod["title"], row_widget)
+            show_title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #1d1d1f;")
+            top_line.addWidget(show_title_lbl)
+
+            if pod.get("author"):
+                auth_lbl = QLabel(f"·  {pod['author']}", row_widget)
+                auth_lbl.setStyleSheet("font-size: 12px; color: #545458; font-weight: 500;")
+                top_line.addWidget(auth_lbl)
+
+            unp = int(pod.get("unplayed_count") or 0)
+            if unp > 0:
+                badge_lbl = QLabel(f"{unp} {tr('pod.unplayed_badge')}", row_widget)
+                badge_lbl.setStyleSheet(
+                    "background: #e6f0ff; color: #004ea8; border-radius: 9px; padding: 2px 8px; font-size: 11px; font-weight: 600;"
+                )
+                top_line.addWidget(badge_lbl)
+
+            if pod.get("category"):
+                cat_lbl = QLabel(str(pod["category"]), row_widget)
+                cat_lbl.setStyleSheet(
+                    "background: #efeff4; color: #545458; border-radius: 8px; padding: 2px 8px; font-size: 11px;"
+                )
+                top_line.addWidget(cat_lbl)
+
+            top_line.addStretch()
+            mid_v.addLayout(top_line)
+
+            if latest_ep:
+                ep_row = QHBoxLayout()
+                ep_row.setSpacing(6)
+                if not latest_ep.get("played"):
+                    dot = QLabel(row_widget)
+                    dot.setFixedSize(10, 10)
+                    dot.setPixmap(make_glyph_icon("dot_unread", "#0066d6", 10).pixmap(10, 10))
+                    ep_row.addWidget(dot)
+
+                pub_short = (latest_ep.get("pub_date") or "")[:10]
+                dur_str = _fmt_duration(float(latest_ep.get("duration_sec") or 0))
+                meta_bits = " · ".join(x for x in (pub_short, dur_str) if x and x != "0:00")
+                ep_txt = f"{tr('pod.latest_ep')}: {latest_ep['title']}"
+                if meta_bits:
+                    ep_txt += f"  ({meta_bits})"
+                ep_lbl = QLabel(ep_txt, row_widget)
+                ep_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #004ea8;")
+                ep_row.addWidget(ep_lbl, 1)
+                mid_v.addLayout(ep_row)
+
+                raw_desc = (
+                    (latest_ep.get("description") or latest_ep.get("subtitle") or pod.get("description") or "")
+                    .replace("\n", " ")
+                    .strip()
+                )
+            else:
+                raw_desc = (pod.get("description") or "").replace("\n", " ").strip()
+
+            if len(raw_desc) > 235:
+                raw_desc = raw_desc[:232].rstrip() + "…"
+            desc_lbl = QLabel(raw_desc, row_widget)
+            desc_lbl.setWordWrap(True)
+            desc_lbl.setStyleSheet("font-size: 12px; color: #48484a;")
+            mid_v.addWidget(desc_lbl)
+            mid_v.addStretch()
+            h.addLayout(mid_v, 1)
+
+            # 3. Rechte Aktions-Spalte: Neueste Folge direkt abspielen + Alle Folgen öffnen
+            act_col = QVBoxLayout()
+            act_col.setContentsMargins(0, 4, 0, 4)
+            act_col.setSpacing(6)
+
+            if latest_ep is not None:
+                play_ep_btn = QPushButton(row_widget)
+                play_ep_btn.setObjectName("PrimaryBtn")
+                play_ep_btn.setFixedSize(34, 30)
+                play_ep_btn.setStyleSheet(
+                    "QPushButton { background-color: #0066d6; border: 1px solid #0058ba; border-radius: 7px; padding: 0px; min-height: 28px; min-width: 32px; }"
+                    "QPushButton:hover { background-color: #0055b8; }"
+                )
+                play_ep_btn.setIcon(make_glyph_icon("play", "#ffffff", 15))
+                play_ep_btn.setIconSize(QSize(15, 15))
+                play_ep_btn.setToolTip(tr("pod.play_latest"))
+                play_ep_btn.clicked.connect(
+                    lambda _chk=False, e=latest_ep, a=art_path: self._play_podcast_episode_by_dict(e, a)
+                )
+                act_col.addWidget(play_ep_btn)
+
+            open_eps_btn = QPushButton(row_widget)
+            open_eps_btn.setObjectName("IconBtn")
+            open_eps_btn.setFixedSize(34, 30)
+            open_eps_btn.setStyleSheet(
+                "QPushButton { background-color: #efeff4; border: 1px solid #d6d6df; border-radius: 7px; padding: 0px; min-height: 28px; min-width: 32px; }"
+                "QPushButton:hover { background-color: #e2e2ec; }"
+            )
+            open_eps_btn.setIcon(make_glyph_icon("list_view", "#3a3a3c", 15))
+            open_eps_btn.setIconSize(QSize(15, 15))
+            open_eps_btn.setToolTip(tr("pod.open_episodes"))
+            open_eps_btn.clicked.connect(
+                lambda _chk=False, p_id=pid: (setattr(self, "_current_podcast_id", p_id), self.set_podcast_display_style("list"))
+            )
+            act_col.addWidget(open_eps_btn)
+            act_col.addStretch()
+            h.addLayout(act_col)
+
+            item = QListWidgetItem(self.podcast_shows_list)
+            item.setData(Qt.ItemDataRole.UserRole, pid)
+            item.setSizeHint(QSize(560, 124))
+            self.podcast_shows_list.setItemWidget(item, row_widget)
+
+        self.summary_stats_lbl.setText(f"{len(pods)}" if pods else "")
 
     # ---------------- MiniPlayer ----------------
     def enter_mini_player(self) -> None:
@@ -1727,6 +1949,10 @@ class TuneSyncMainWindow(QMainWindow):
         self.clear_album_btn.setToolTip(tr("tip.back_albums"))
         self.edit_smart_pl_btn.setToolTip(tr("tip.edit_rules"))
         self.only_unplayed_chk.setToolTip(tr("tip.only_unplayed"))
+        self.btn_pod_shows.setToolTip(tr("tip.pod_shows_list"))
+        self.btn_pod_list.setToolTip(tr("tip.pod_ep_table"))
+        self.btn_pod_grid.setToolTip(tr("tip.pod_grid"))
+        self.clear_pod_show_btn.setToolTip(tr("tip.back_albums"))
         self.btn_dl_ep.setToolTip(tr("tip.download_ep"))
         self.btn_toggle_played.setToolTip(tr("tip.toggle_played"))
 

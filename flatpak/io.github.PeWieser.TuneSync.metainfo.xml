@@ -34,22 +34,32 @@
     <screenshot type="default">
       <caption>Device summary with capacity breakdown, backups and sync options</caption>
       <caption xml:lang="de">Geräteübersicht mit Kapazitätsbalken, Backups und Synchronisierungsoptionen</caption>
-      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/01-geraeteuebersicht.png</image>
+      <image type="source" width="2880" height="1800">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/01-geraeteuebersicht.png</image>
     </screenshot>
     <screenshot>
-      <caption>Podcast subscriptions with episode list, auto-download and retention rules</caption>
-      <caption xml:lang="de">Podcast-Abos mit Episodenliste, Auto-Download und Aufbewahrungsregeln</caption>
-      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/02-podcasts.png</image>
+      <caption>Classic iTunes Podcast List View with cover artwork, latest episode and summary</caption>
+      <caption xml:lang="de">Klassische iTunes-Podcast-Listenansicht mit Cover, neuester Folge und Beschreibung</caption>
+      <image type="source" width="2880" height="1800">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/02-podcasts.png</image>
     </screenshot>
     <screenshot>
-      <caption>Four views: device summary, podcast workspace, metadata picker and podcast catalogue</caption>
-      <caption xml:lang="de">Vier Ansichten: Geräteübersicht, Podcast-Arbeitsbereich, Metadaten-Auswahl und Podcast-Katalog</caption>
-      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/03-funktionen.png</image>
+      <caption>Music library with 3-column browser, alternating rows and now-playing transport bar</caption>
+      <caption xml:lang="de">Musikmediathek mit 3-Spalten-Browser, Zebrastreifen und Wiedergabeleiste</caption>
+      <image type="source" width="2880" height="1800">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/03-musikmediathek.png</image>
     </screenshot>
     <screenshot>
-      <caption>Music library with column browser and cover artwork selection</caption>
-      <caption xml:lang="de">Musikmediathek mit Spaltenbrowser und Cover-Auswahl</caption>
-      <image type="source">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/04-metadaten-cover.png</image>
+      <caption>Multi-language metadata editor with multi-cover artwork gallery</caption>
+      <caption xml:lang="de">Mehrsprachiger Metadaten-Editor mit Multi-Cover-Auswahl</caption>
+      <image type="source" width="2880" height="1800">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/04-metadaten-cover.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Album cover grid view with crisp artwork tiles</caption>
+      <caption xml:lang="de">Alben-Cover-Rasteransicht mit hochauflösenden Covern</caption>
+      <image type="source" width="2880" height="1800">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/05-alben-raster.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>English interface with 10-band equalizer and podcast view</caption>
+      <caption xml:lang="de">Englische Oberfläche mit 10-Band-Equalizer und Podcast-Ansicht</caption>
+      <image type="source" width="2880" height="1800">https://raw.githubusercontent.com/PeWieser/tunesync/main/assets/store/06-english-equalizer.png</image>
     </screenshot>
   </screenshots>
 

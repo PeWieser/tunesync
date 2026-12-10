@@ -597,15 +597,16 @@ class Database:
             cur = conn.execute(
                 """
                 INSERT INTO podcasts (
-                    feed_url, title, author, description, artwork_url,
+                    feed_url, title, author, description, artwork_url, artwork_local,
                     category, auto_download, keep_rule, delete_played,
                     last_checked_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(feed_url) DO UPDATE SET
                     title = excluded.title,
                     author = excluded.author,
                     description = excluded.description,
                     artwork_url = CASE WHEN excluded.artwork_url != '' THEN excluded.artwork_url ELSE podcasts.artwork_url END,
+                    artwork_local = CASE WHEN excluded.artwork_local != '' THEN excluded.artwork_local ELSE podcasts.artwork_local END,
                     category = CASE WHEN excluded.category != '' THEN excluded.category ELSE podcasts.category END,
                     last_checked_at = excluded.last_checked_at
                 RETURNING id
@@ -616,6 +617,7 @@ class Database:
                     data.get("author") or "",
                     data.get("description") or "",
                     data.get("artwork_url") or "",
+                    data.get("artwork_local") or "",
                     data.get("category") or "",
                     int(data.get("auto_download", 1)),
                     data.get("keep_rule", "unplayed"),

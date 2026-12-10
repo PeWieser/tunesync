@@ -786,8 +786,46 @@ def test_v22_itunes_device_summary_multicover_multilang_and_accessibility_audit(
     assert ti.fetch_lang_combo.count() >= 8
     rep_ti = audit_widget_tree(ti, "TrackInfo_OnlineFetch_DE")
     assert rep_ti.error_count == 0, f"TrackInfo audit errors: {rep_ti.issues}"
-
     ti.close()
+    app.processEvents()
+
+    # 4. iTunes-Podcast-Sendungsliste (Cover + Neueste Folge + Beschreibung) & Podcast-Icon prüfen
+    pid = db.upsert_podcast(
+        {
+            "feed_url": "https://example.org/feed.xml",
+            "title": "Linux & Audio Deep Dive",
+            "author": "Studio Berlin",
+            "description": "Wöchentlicher Technik- und Musikproduktions-Podcast rund um Linux, PipeWire und offene Standards.",
+            "category": "Technology",
+        }
+    )
+    db.upsert_episode(
+        pid,
+        {
+            "guid": "ep-42",
+            "title": "Folge 42 — Verlustfreies Audio & iPhone-Sync unter Linux",
+            "description": "Wie ALAC, USBMUXD und FFmpeg nahtlos zusammenspielen, ohne proprietäre Cloud-Zwänge.",
+            "audio_url": "https://example.org/ep42.mp3",
+            "pub_date": "2026-12-08",
+            "duration_sec": 3180,
+            "played": 0,
+        },
+    )
+    win.show_podcast_view(None)
+    win.set_podcast_display_style("shows_list")
+    app.processEvents()
+    assert win.podcast_view_stack.currentIndex() == 2
+    assert win.podcast_shows_list.count() == 1
+    rep_pod_de = audit_widget_tree(win, "PodcastShowsList_DE")
+    assert rep_pod_de.error_count == 0, f"PodcastShowsList DE audit errors: {rep_pod_de.issues}"
+
+    set_language("en")
+    win.retranslate_ui("en")
+    app.processEvents()
+    rep_pod_en = audit_widget_tree(win, "PodcastShowsList_EN")
+    assert rep_pod_en.error_count == 0, f"PodcastShowsList EN audit errors: {rep_pod_en.issues}"
+    set_language("de")
+
     win.close()
 
 

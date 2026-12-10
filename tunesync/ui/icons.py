@@ -41,14 +41,41 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         p.drawEllipse(QRectF(s * 0.58, s * 0.54, s * 0.24, s * 0.20))
 
     elif kind == "podcast":
-        p.drawArc(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72), 35 * 16, 110 * 16)
-        p.drawArc(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72), 215 * 16, 110 * 16)
-        p.setBrush(col)
+        # Authentisches Apple-SF-Symbols-"antenna.radiowaves.left.and.right"-Piktogramm:
+        # zwei konzentrische Radiowellen links & rechts + zentraler Sendekopf + konischer Standfuß
+        wave_pen = QPen(
+            col,
+            max(1.3, size * 0.088),
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        p.setPen(wave_pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        # Äußere Radiowellen (links & rechts symmetrisch um cx=0.50, cy=0.40)
+        p.drawArc(QRectF(s * 0.08, s * 0.08, s * 0.84, s * 0.68), 140 * 16, 80 * 16)
+        p.drawArc(QRectF(s * 0.08, s * 0.08, s * 0.84, s * 0.68), -40 * 16, 80 * 16)
+        # Innere Radiowellen
+        p.drawArc(QRectF(s * 0.23, s * 0.20, s * 0.54, s * 0.44), 138 * 16, 84 * 16)
+        p.drawArc(QRectF(s * 0.23, s * 0.20, s * 0.54, s * 0.44), -42 * 16, 84 * 16)
+        # Gefüllter Mikrofon-/Antennen-Kopf + schlanker, unten abgerundeter Kegel-Körper
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QRectF(s * 0.39, s * 0.34, s * 0.22, s * 0.22))
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(s * 0.43, s * 0.58, s * 0.14, s * 0.28), 2, 2)
-        p.drawPath(path)
+        p.setBrush(col)
+        p.drawEllipse(QRectF(s * 0.39, s * 0.30, s * 0.22, s * 0.22))
+        stand = QPainterPath()
+        stand.moveTo(s * 0.44, s * 0.56)
+        stand.lineTo(s * 0.56, s * 0.56)
+        stand.lineTo(s * 0.60, s * 0.86)
+        stand.quadTo(s * 0.50, s * 0.91, s * 0.40, s * 0.86)
+        stand.closeSubpath()
+        p.drawPath(stand)
+
+    elif kind == "podcast_shows_list":
+        # Icon für die iTunes-Podcast-Sendungsliste (Cover links + 2 Textzeilen rechts, zweimal untereinander)
+        for y0 in (0.17, 0.55):
+            p.drawRoundedRect(QRectF(s * 0.14, s * y0, s * 0.25, s * 0.25), 1.6, 1.6)
+            p.drawLine(QPointF(s * 0.48, s * (y0 + 0.07)), QPointF(s * 0.86, s * (y0 + 0.07)))
+            p.drawLine(QPointF(s * 0.48, s * (y0 + 0.19)), QPointF(s * 0.74, s * (y0 + 0.19)))
 
     elif kind == "audiobook":
         p.drawRoundedRect(QRectF(s * 0.14, s * 0.22, s * 0.36, s * 0.58), 2, 2)
