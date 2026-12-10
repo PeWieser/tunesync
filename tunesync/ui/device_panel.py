@@ -1,0 +1,358 @@
+"""iTunes-inspirierte Geräte-Ansicht für Apple-Geräte (iPhone, iPad & klassische iPods) mit Tabs:
+Übersicht, Musik-Sync, Podcasts-Sync und Sync-Protokoll / Backups."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Optional
+
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.apple_sync import KNOWN_IOS_MEDIA_APPS, AppleDevice, AppleDeviceManager
+from ..core.database import Database
+
+
+class DeviceSyncWorker(QThread):
+    progress = pyqtSignal(int, int, str)
+    finished_ok = pyqtSignal(dict)
+    failed = pyqtSignal(str)
+
+    def __init__(self, mgr: AppleDeviceManager, device: AppleDevice) -> None:
+        super().__init__()
+        self.mgr = mgr
+        self.device = device
+
+    def run(self) -> None:
+        try:
+            res = self.mgr.sync_device(
+                self.device,
+                progress_cb=lambda cur, tot, label: self.progress.emit(cur, tot, label),
+            )
+            self.finished_ok.emit(res)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class DeviceSummaryPanel(QWidget):
+    """Geräte-Konfigurationsseite exakt nach dem Vorbild der iTunes-Geräteübersicht."""
+
+    sync_completed = pyqtSignal(str)
+
+    def __init__(self, db: Database, sync_mgr: AppleDeviceManager, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.sync_mgr = sync_mgr
+        self._device: Optional[AppleDevice] = None
+        self._worker: Optional[DeviceSyncWorker] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(12)
+
+        # --- Obere Geräte-Header-Karte ---
+        header_card = QFrame()
+        header_card.setObjectName("Card")
+        hc_layout = QHBoxLayout(header_card)
+        hc_layout.setContentsMargins(18, 14, 18, 14)
+
+        icon_lbl = QLabel("📱")
+        icon_lbl.setStyleSheet("font-size: 40px;")
+        hc_layout.addWidget(icon_lbl)
+
+        info_col = QVBoxLayout()
+        self.dev_title_lbl = QLabel("Kein Apple-Gerät ausgewählt")
+        self.dev_title_lbl.setStyleSheet("font-size: 18px; font-weight: 700; color: #1d1d1f;")
+        self.dev_meta_lbl = QLabel("Bitte iPhone/iPad per USB anschließen oder klassischen iPod einstecken.")
+        self.dev_meta_lbl.setStyleSheet("color: #6e6e73; font-size: 12px;")
+        info_col.addWidget(self.dev_title_lbl)
+        info_col.addWidget(self.dev_meta_lbl)
+
+        self.capacity_bar = QProgressBar()
+        self.capacity_bar.setMaximumHeight(14)
+        self.capacity_bar.setRange(0, 100)
+        self.capacity_bar.setValue(0)
+        self.capacity_bar.setFormat("Speicherbelegung: %p%")
+        info_col.addWidget(self.capacity_bar)
+        hc_layout.addLayout(info_col, 1)
+
+        btn_col = QVBoxLayout()
+        self.sync_now_btn = QPushButton("Jetzt synchronisieren")
+        self.sync_now_btn.setObjectName("PrimaryBtn")
+        self.sync_now_btn.clicked.connect(self.trigger_sync)
+        self.pair_btn = QPushButton("Koppeln (Trust)")
+        self.pair_btn.clicked.connect(self._pair_device)
+        btn_col.addWidget(self.sync_now_btn)
+        btn_col.addWidget(self.pair_btn)
+        hc_layout.addLayout(btn_col)
+        root.addWidget(header_card)
+
+        # --- iTunes-typische Einstellungs-Tabs: Übersicht | Musik | Podcasts | Backups & Diagnose ---
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs, 1)
+
+        # Tab 1: Übersicht
+        ov_tab = QWidget()
+        ov_layout = QVBoxLayout(ov_tab)
+        ov_layout.setSpacing(10)
+        self.auto_sync_chk = QCheckBox("Automatisch synchronisieren, wenn dieses Apple-Gerät verbunden ist (wie in iTunes)")
+        self.auto_sync_chk.setChecked(True)
+        ov_layout.addWidget(self.auto_sync_chk)
+
+        app_row = QHBoxLayout()
+        app_row.addWidget(QLabel("<b>Ziel-App auf iPhone/iPad (AFC Dateifreigabe ohne Jailbreak):</b>"))
+        self.target_app_combo = QComboBox()
+        for bid, label in KNOWN_IOS_MEDIA_APPS.items():
+            self.target_app_combo.addItem(f"{label} [{bid}]", bid)
+        app_row.addWidget(self.target_app_combo, 1)
+        ov_layout.addLayout(app_row)
+
+        explain = QLabel(
+            "Hinweis zur Apple-Architektur unter Linux:\n"
+            "• Klassische iPods (Classic, Nano, Mini) werden direkt über libgpod in die native iPod-Datenbank geschrieben.\n"
+            "• Moderne iPhones & iPads (iOS 17/18+) synchronisieren Musik, M3U8-Playlists und Podcasts ohne Jailbreak "
+            "direkt über Apples offizielles USB-Protokoll (libimobiledevice / ifuse) in Player wie VLC, foobar2000 oder BookPlayer."
+        )
+        explain.setWordWrap(True)
+        explain.setStyleSheet("background: #f2f4f8; padding: 10px; border-radius: 6px; color: #3a3a3c;")
+        ov_layout.addWidget(explain)
+
+        deps = self.sync_mgr.check_system_dependencies()
+        dep_parts = [f"{'✅' if ok else '⚪'} {name}" for name, ok in deps.items()]
+        self.deps_lbl = QLabel("Erkannte Linux-Treiberwerkzeuge:  " + "   ".join(dep_parts))
+        self.deps_lbl.setWordWrap(True)
+        ov_layout.addWidget(self.deps_lbl)
+        ov_layout.addStretch()
+        self.tabs.addTab(ov_tab, "Übersicht")
+
+        # Tab 2: Musik-Synchronisierung
+        mus_tab = QWidget()
+        mus_layout = QVBoxLayout(mus_tab)
+        self.sync_music_chk = QCheckBox("Musik auf dieses Gerät synchronisieren")
+        self.sync_music_chk.setChecked(True)
+        mus_layout.addWidget(self.sync_music_chk)
+
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("Umfang:"))
+        self.music_mode_combo = QComboBox()
+        self.music_mode_combo.addItem("Die ganze Musikmediathek (inkl. aller Wiedergabelisten)", "all")
+        self.music_mode_combo.addItem("Nur markierte Titel (Häkchen in der Mediathek)", "checked")
+        self.music_mode_combo.addItem("Ausgewählte Wiedergabelisten", "selected_playlists")
+        mode_row.addWidget(self.music_mode_combo, 1)
+        mus_layout.addLayout(mode_row)
+
+        mus_layout.addWidget(QLabel("Wiedergabelisten auswählen (bei Modus 'Ausgewählte Wiedergabelisten'):"))
+        self.playlist_list = QListWidget()
+        mus_layout.addWidget(self.playlist_list, 1)
+        self.tabs.addTab(mus_tab, "Musik")
+
+        # Tab 3: Podcasts-Synchronisierung (wie iTunes!)
+        pod_tab = QWidget()
+        pod_layout = QVBoxLayout(pod_tab)
+        self.sync_podcasts_chk = QCheckBox("Podcasts automatisch synchronisieren")
+        self.sync_podcasts_chk.setChecked(True)
+        pod_layout.addWidget(self.sync_podcasts_chk)
+
+        pmode_row = QHBoxLayout()
+        pmode_row.addWidget(QLabel("Automatisch einbeziehen:"))
+        self.podcast_mode_combo = QComboBox()
+        self.podcast_mode_combo.addItem("Alle ungespielten Folgen", "unplayed")
+        self.podcast_mode_combo.addItem("Die 3 neuesten Folgen pro Podcast", "last_3")
+        self.podcast_mode_combo.addItem("Die 5 neuesten Folgen pro Podcast", "last_5")
+        self.podcast_mode_combo.addItem("Alle heruntergeladenen Folgen", "all_downloaded")
+        pmode_row.addWidget(self.podcast_mode_combo, 1)
+        pod_layout.addLayout(pmode_row)
+
+        self.remove_played_on_sync_chk = QCheckBox(
+            "Bereits gehörte Podcast-Folgen beim nächsten Sync automatisch vom Apple-Gerät entfernen"
+        )
+        self.remove_played_on_sync_chk.setChecked(True)
+        pod_layout.addWidget(self.remove_played_on_sync_chk)
+
+        pod_layout.addWidget(QLabel("Podcasts für die Synchronisierung (leer gelassen = alle abonnierten Podcasts):"))
+        self.podcasts_list = QListWidget()
+        pod_layout.addWidget(self.podcasts_list, 1)
+        self.tabs.addTab(pod_tab, "Podcasts")
+
+        # Tab 4: Lokale Backups & Sync-Historie
+        bak_tab = QWidget()
+        bak_layout = QVBoxLayout(bak_tab)
+        bak_btn_row = QHBoxLayout()
+        bak_btn = QPushButton("Vollständiges lokales iPhone/iPad-Backup erstellen (idevicebackup2)...")
+        bak_btn.clicked.connect(self._run_backup)
+        bak_btn_row.addWidget(bak_btn)
+        bak_btn_row.addStretch()
+        bak_layout.addLayout(bak_btn_row)
+        bak_layout.addWidget(QLabel("Letzte Synchronisierungen:"))
+        self.logs_list = QListWidget()
+        bak_layout.addWidget(self.logs_list, 1)
+        self.tabs.addTab(bak_tab, "Backups && Verlauf")
+
+        # Untere Aktionszeile ("Anwenden" wie in iTunes rechts unten)
+        bottom_row = QHBoxLayout()
+        self.sync_status_lbl = QLabel("Bereit.")
+        self.save_profile_btn = QPushButton("Einstellungen anwenden")
+        self.save_profile_btn.clicked.connect(self.save_current_profile)
+        bottom_row.addWidget(self.sync_status_lbl, 1)
+        bottom_row.addWidget(self.save_profile_btn)
+        root.addLayout(bottom_row)
+
+    def load_device(self, device: AppleDevice) -> None:
+        self._device = device
+        profile = self.db.get_or_create_device_profile(
+            device.udid,
+            device.name,
+            device.device_class,
+            device.model_name,
+            device.product_version,
+        )
+
+        batt_txt = f" • Akku: {device.battery_percent}%" if device.battery_percent >= 0 else ""
+        ver_txt = f" • iOS {device.product_version}" if device.product_version else ""
+        self.dev_title_lbl.setText(f"{device.name}  ({device.model_name})")
+        self.dev_meta_lbl.setText(f"Kennung: {device.udid}{ver_txt}{batt_txt}")
+
+        if device.total_bytes > 0:
+            used = max(0, device.total_bytes - device.free_bytes)
+            pct = int(round((used / device.total_bytes) * 100))
+            free_gb = device.free_bytes / (1024**3)
+            tot_gb = device.total_bytes / (1024**3)
+            self.capacity_bar.setValue(pct)
+            self.capacity_bar.setFormat(f"Belegt: {pct}% ({free_gb:.1f} GB frei von {tot_gb:.1f} GB)")
+        else:
+            self.capacity_bar.setValue(0)
+            self.capacity_bar.setFormat("Kapazität wird nach USB-Freigabe angezeigt")
+
+        self.target_app_combo.setEnabled(device.device_class == "ios_modern")
+        idx_app = self.target_app_combo.findData(profile.get("target_ios_app"))
+        if idx_app >= 0:
+            self.target_app_combo.setCurrentIndex(idx_app)
+
+        self.auto_sync_chk.setChecked(bool(profile.get("auto_sync_on_connect", 1)))
+        self.sync_music_chk.setChecked(bool(profile.get("sync_music", 1)))
+        idx_mm = self.music_mode_combo.findData(profile.get("sync_music_mode", "all"))
+        if idx_mm >= 0:
+            self.music_mode_combo.setCurrentIndex(idx_mm)
+
+        self.sync_podcasts_chk.setChecked(bool(profile.get("sync_podcasts", 1)))
+        idx_pm = self.podcast_mode_combo.findData(profile.get("sync_podcasts_mode", "unplayed"))
+        if idx_pm >= 0:
+            self.podcast_mode_combo.setCurrentIndex(idx_pm)
+        self.remove_played_on_sync_chk.setChecked(bool(profile.get("remove_played_podcasts_on_sync", 1)))
+
+        # Playlists laden
+        sel_pls = set(json.loads(profile.get("selected_playlists_json") or "[]"))
+        self.playlist_list.clear()
+        for pl in self.db.list_playlists():
+            item = QListWidgetItem(f"{pl['name']} ({pl['track_count']} Titel)")
+            item.setData(Qt.ItemDataRole.UserRole, int(pl["id"]))
+            item.setCheckState(Qt.CheckState.Checked if int(pl["id"]) in sel_pls else Qt.CheckState.Unchecked)
+            self.playlist_list.addItem(item)
+
+        # Podcasts laden
+        sel_pods = set(json.loads(profile.get("selected_podcasts_json") or "[]"))
+        self.podcasts_list.clear()
+        for pod in self.db.list_podcasts():
+            item = QListWidgetItem(f"{pod['title']} ({pod['downloaded_count'] or 0} lokal geladen)")
+            item.setData(Qt.ItemDataRole.UserRole, int(pod["id"]))
+            item.setCheckState(Qt.CheckState.Checked if int(pod["id"]) in sel_pods else Qt.CheckState.Unchecked)
+            self.podcasts_list.addItem(item)
+
+        self._reload_logs()
+
+    def _reload_logs(self) -> None:
+        self.logs_list.clear()
+        if not self._device:
+            return
+        for log in self.db.list_sync_logs(self._device.udid):
+            icon = "✅" if log["status"] == "success" else "⚠️"
+            self.logs_list.addItem(f"{icon} [{log['finished_at']}] {log['summary']}")
+
+    def save_current_profile(self) -> None:
+        if not self._device:
+            return
+        sel_pls = [
+            int(self.playlist_list.item(i).data(Qt.ItemDataRole.UserRole))
+            for i in range(self.playlist_list.count())
+            if self.playlist_list.item(i).checkState() == Qt.CheckState.Checked
+        ]
+        sel_pods = [
+            int(self.podcasts_list.item(i).data(Qt.ItemDataRole.UserRole))
+            for i in range(self.podcasts_list.count())
+            if self.podcasts_list.item(i).checkState() == Qt.CheckState.Checked
+        ]
+        self.db.save_device_profile(
+            {
+                "udid": self._device.udid,
+                "target_ios_app": str(self.target_app_combo.currentData()),
+                "auto_sync_on_connect": self.auto_sync_chk.isChecked(),
+                "sync_music": self.sync_music_chk.isChecked(),
+                "sync_music_mode": str(self.music_mode_combo.currentData()),
+                "selected_playlists": sel_pls,
+                "sync_podcasts": self.sync_podcasts_chk.isChecked(),
+                "sync_podcasts_mode": str(self.podcast_mode_combo.currentData()),
+                "selected_podcasts": sel_pods,
+                "remove_played_podcasts_on_sync": self.remove_played_on_sync_chk.isChecked(),
+            }
+        )
+        self.sync_status_lbl.setText("Sync-Einstellungen gespeichert.")
+
+    def trigger_sync(self) -> None:
+        if not self._device:
+            return
+        self.save_current_profile()
+        self.sync_now_btn.setEnabled(False)
+        self.sync_status_lbl.setText(f"Synchronisiere mit {self._device.name}...")
+        self._worker = DeviceSyncWorker(self.sync_mgr, self._device)
+        self._worker.progress.connect(
+            lambda cur, tot, lbl: self.sync_status_lbl.setText(f"Synchronisiere ({cur}/{tot}): {lbl}")
+        )
+        self._worker.finished_ok.connect(self._on_sync_done)
+        self._worker.failed.connect(self._on_sync_failed)
+        self._worker.start()
+
+    def _on_sync_done(self, res: dict[str, Any]) -> None:
+        self.sync_now_btn.setEnabled(True)
+        self.sync_status_lbl.setText(res["summary"])
+        self._reload_logs()
+        self.sync_completed.emit(res["summary"])
+
+    def _on_sync_failed(self, err: str) -> None:
+        self.sync_now_btn.setEnabled(True)
+        self.sync_status_lbl.setText(f"Sync fehlgeschlagen: {err}")
+        self._reload_logs()
+        QMessageBox.warning(self, "Synchronisierungs-Fehler", err)
+
+    def _pair_device(self) -> None:
+        if not self._device:
+            return
+        ok, msg = self.sync_mgr.pair_ios_device(self._device.udid)
+        QMessageBox.information(self, "Apple-Gerät koppeln", msg)
+
+    def _run_backup(self) -> None:
+        if not self._device:
+            return
+        dest = QFileDialog.getExistingDirectory(self, "Zielordner für iOS-Backup auswählen", str(Path.home()))
+        if not dest:
+            return
+        ok, msg = self.sync_mgr.create_ios_backup(self._device.udid, dest)
+        if ok:
+            QMessageBox.information(self, "Backup abgeschlossen", msg)
+        else:
+            QMessageBox.warning(self, "Backup fehlgeschlagen", msg)
