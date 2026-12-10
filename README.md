@@ -83,7 +83,8 @@ Alle Dateien für eine Flathub-Einreichung liegen im Repo:
 | `flatpak/*.desktop`, `flatpak/*.svg` | Desktop-Eintrag und Icon |
 | `.github/workflows/flatpak.yml` | CI: Lint, Bundles für `x86_64`/`aarch64`, eigenes Repository über GitHub Pages |
 | `FLATHUB.md` | Schritt-für-Schritt-Anleitung zur Einreichung |
-| `TESTING.md` | Flatpak lokal bauen, Sandbox und iPhone-Sync testen |
+| `ANLEITUNG.md` | **einfache Schritt-für-Schritt-Anleitung** zum Testen und Veröffentlichen |
+| `TESTING.md` | ausführliche Testanleitung mit Fehlersuche |
 | `assets/store/` | Screenshots fuer den Flathub-Store |
 | `.github/workflows/build-flatpak.yml` | manueller Build, der fertige Bundles als Release ablegt |
 | `tools/import_history.py` | baut die Git-Historie aus den Release-Archiven nach |
@@ -97,8 +98,8 @@ python3 flatpak/update-python-deps.py
 
 ## Veröffentlichen und testen
 
-1. Lokal bauen und testen: [TESTING.md](TESTING.md)
-2. Einreichen: [FLATHUB.md](FLATHUB.md)
+1. Einfach erklärt: [ANLEITUNG.md](ANLEITUNG.md)
+2. Ausführlich: [TESTING.md](TESTING.md) und [FLATHUB.md](FLATHUB.md)
 
 ## Entwicklung
 
