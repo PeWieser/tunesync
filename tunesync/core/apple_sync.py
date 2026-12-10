@@ -55,23 +55,24 @@ class AppleDevice:
     installed_media_apps: list[tuple[str, str]] = field(default_factory=list)
 
     def battery_status_label(self) -> str:
-        """Formatiert Akkustand + Ladezustand lesbar für Seitenleiste und Geräte-Header."""
+        """Kompakter Akkustatus nach HIG (keine Emojis, knappe Aussage)."""
         if self.battery_percent < 0:
-            return "Akku: n/v"
+            return "Akku n/v"
         if self.battery_full_charged or (self.battery_percent >= 100 and self.external_power_connected):
-            return f"🔌 {self.battery_percent}% (Vollständig geladen)"
+            return f"{self.battery_percent}% · Geladen"
         if self.battery_charging:
-            return f"⚡ {self.battery_percent}% (Wird geladen)"
+            return f"{self.battery_percent}% · Lädt"
         if self.external_power_connected:
-            return f"🔌 {self.battery_percent}% (Netzbetrieb)"
-        icon = "🪫" if self.battery_percent <= 20 else "🔋"
-        return f"{icon} {self.battery_percent}% (Entlädt / Akkubetrieb)"
+            return f"{self.battery_percent}% · Netzbetrieb"
+        if self.battery_percent <= 20:
+            return f"{self.battery_percent}% · Niedrig"
+        return f"{self.battery_percent}% · Akku"
 
     def battery_badge_short(self) -> str:
         if self.battery_percent < 0:
             return ""
-        sym = "⚡" if (self.battery_charging or self.external_power_connected) else ("🪫" if self.battery_percent <= 20 else "🔋")
-        return f"{sym}{self.battery_percent}%"
+        suffix = "+" if (self.battery_charging or self.external_power_connected) else ""
+        return f"{self.battery_percent}%{suffix}"
 
 
 def _run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str, str]:
@@ -132,9 +133,9 @@ class AppleDeviceManager:
             devices.append(
                 AppleDevice(
                     udid="SIM-IPHONE-16-PRO-DEMO",
-                    name="iPhone (Simulations-Vorschau)",
+                    name="iPhone 16 Pro",
                     device_class="ios_modern",
-                    model_name="iPhone17,1 (iPhone 16 Pro)",
+                    model_name="Vorschau",
                     product_version="18.2",
                     battery_percent=88,
                     battery_charging=True,

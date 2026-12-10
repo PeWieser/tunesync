@@ -7,7 +7,7 @@ set -euo pipefail
 SRC_ROOT="${PROJECT_ROOT}"
 BUILD_ROOT="/tmp/tunesync-build/builds/deb_pkg"
 OUT_DIR="/tmp/tunesync-build/builds/dist"
-VERSION="1.2.0"
+VERSION="1.3.0"
 PKG_NAME="tunesync_${VERSION}_all"
 
 rm -rf "${BUILD_ROOT}"

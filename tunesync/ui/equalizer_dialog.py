@@ -34,15 +34,15 @@ class EqualizerDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self.player = player
-        self.setWindowTitle("10-Band-Equalizer & Titel-Überblenden (Crossfade)")
-        self.resize(620, 340)
+        self.setWindowTitle("Equalizer")
+        self.resize(600, 325)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
+        root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
         top_row = QHBoxLayout()
-        top_row.addWidget(QLabel("<b>Klang-Preset:</b>"))
+        top_row.addWidget(QLabel("<b>Preset:</b>"))
         self.preset_combo = QComboBox(self)
         for name in ITUNES_EQ_PRESETS:
             self.preset_combo.addItem(name, name)
@@ -50,7 +50,7 @@ class EqualizerDialog(QDialog):
         self.preset_combo.currentIndexChanged.connect(self._on_preset_selected)
         top_row.addWidget(self.preset_combo, 1)
 
-        reset_btn = QPushButton("Auf 0 dB zurücksetzen", self)
+        reset_btn = QPushButton("Zurücksetzen", self)
         reset_btn.clicked.connect(self._reset_flat)
         top_row.addWidget(reset_btn)
         root.addLayout(top_row)
@@ -100,13 +100,13 @@ class EqualizerDialog(QDialog):
 
         # Crossfade-Zeile
         cf_row = QHBoxLayout()
-        cf_row.addWidget(QLabel("<b>Titel überblenden (Crossfade):</b>"))
+        cf_row.addWidget(QLabel("<b>Überblenden:</b>"))
         self.cf_slider = QSlider(Qt.Orientation.Horizontal, self)
         self.cf_slider.setRange(0, 12)
-        self.cf_lbl = QLabel("Aus (0 s)", self)
-        self.cf_lbl.setFixedWidth(95)
+        self.cf_lbl = QLabel("Aus", self)
+        self.cf_lbl.setFixedWidth(72)
         self.cf_slider.valueChanged.connect(
-            lambda v: self.cf_lbl.setText("Aus (0 s)" if v == 0 else f"{v} Sekunden")
+            lambda v: self.cf_lbl.setText("Aus" if v == 0 else f"{v} s")
         )
         cf_row.addWidget(self.cf_slider, 1)
         cf_row.addWidget(self.cf_lbl)
@@ -116,7 +116,7 @@ class EqualizerDialog(QDialog):
         btns.addStretch()
         close_btn = QPushButton("Abbrechen", self)
         close_btn.clicked.connect(self.reject)
-        apply_btn = QPushButton("Übernehmen && Speichern", self)
+        apply_btn = QPushButton("Anwenden", self)
         apply_btn.setObjectName("PrimaryBtn")
         apply_btn.clicked.connect(self._apply_and_close)
         btns.addWidget(close_btn)

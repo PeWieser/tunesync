@@ -119,31 +119,28 @@ class SmartPlaylistDialog(QDialog):
         self.db = db
         self.playlist_id = playlist_id
         self.created_or_updated_id: Optional[int] = None
-        self.setWindowTitle(
-            "Intelligente Wiedergabeliste bearbeiten" if playlist_id else "Neue intelligente Wiedergabeliste"
-        )
-        self.resize(650, 440)
+        self.setWindowTitle("Intelligente Liste" if playlist_id else "Neue intelligente Liste")
+        self.resize(620, 400)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
+        root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(10)
 
         name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("<b>Name der Liste:</b>"))
+        name_row.addWidget(QLabel("<b>Name:</b>"))
         self.name_edit = QLineEdit(self)
-        self.name_edit.setPlaceholderText("z. B. 5-Sterne Favoriten, Ungespielte Klassiker, 90er Rock …")
+        self.name_edit.setPlaceholderText("z. B. 5-Sterne Favoriten")
         name_row.addWidget(self.name_edit, 1)
         root.addLayout(name_row)
 
         match_row = QHBoxLayout()
-        match_row.addWidget(QLabel("Entspricht"))
+        match_row.addWidget(QLabel("Erfüllt"))
         self.match_combo = QComboBox(self)
-        self.match_combo.addItem("allen (UND)", "all")
-        self.match_combo.addItem("einer beliebigen (ODER)", "any")
+        self.match_combo.addItem("alle Regeln", "all")
+        self.match_combo.addItem("eine Regel", "any")
         match_row.addWidget(self.match_combo)
-        match_row.addWidget(QLabel("der folgenden Regeln:"))
         match_row.addStretch()
-        add_rule_btn = QPushButton("+ Regel hinzufügen", self)
+        add_rule_btn = QPushButton("+ Regel", self)
         add_rule_btn.clicked.connect(lambda: self._add_rule_row())
         match_row.addWidget(add_rule_btn)
         root.addLayout(match_row)
@@ -178,13 +175,13 @@ class SmartPlaylistDialog(QDialog):
         root.addWidget(self.preview_lbl)
 
         btn_row = QHBoxLayout()
-        preview_btn = QPushButton("Treffer testen", self)
+        preview_btn = QPushButton("Aktualisieren", self)
         preview_btn.clicked.connect(self._update_preview)
         btn_row.addWidget(preview_btn)
         btn_row.addStretch()
         cancel_btn = QPushButton("Abbrechen", self)
         cancel_btn.clicked.connect(self.reject)
-        save_btn = QPushButton("Intelligente Liste speichern", self)
+        save_btn = QPushButton("Speichern", self)
         save_btn.setObjectName("PrimaryBtn")
         save_btn.clicked.connect(self._save)
         btn_row.addWidget(cancel_btn)
@@ -194,7 +191,7 @@ class SmartPlaylistDialog(QDialog):
         if playlist_id is not None:
             self._load_existing(playlist_id)
         else:
-            self.name_edit.setText("Top-Bewertet (4+ Sterne)")
+            self.name_edit.setText("Top-Bewertet")
             self._add_rule_row({"field": "rating", "op": "gte", "value": "4"})
         self._update_preview()
 
@@ -248,7 +245,7 @@ class SmartPlaylistDialog(QDialog):
 
     def _update_preview(self) -> None:
         matched = self.db.evaluate_smart_playlist(self.build_spec())
-        self.preview_lbl.setText(f"⚡ Live-Vorschau: {len(matched)} passende Titel in deiner Mediathek")
+        self.preview_lbl.setText(f"{len(matched)} passende Titel")
 
     def _save(self) -> None:
         name = self.name_edit.text().strip()

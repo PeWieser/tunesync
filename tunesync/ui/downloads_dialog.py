@@ -32,21 +32,21 @@ class DownloadsActivityDialog(QDialog):
     def __init__(self, dl_mgr: BackgroundDownloadManager, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.dl_mgr = dl_mgr
-        self.setWindowTitle("Hintergrund-Downloads — Aktivität")
-        self.resize(720, 400)
+        self.setWindowTitle("Downloads")
+        self.resize(680, 380)
 
         v = QVBoxLayout(self)
         top = QHBoxLayout()
-        self.summary_lbl = QLabel("Keine aktiven Hintergrunddownloads.")
+        self.summary_lbl = QLabel("Keine aktiven Downloads")
         self.summary_lbl.setStyleSheet("font-weight: 600;")
-        btn_clear = QPushButton("Abgeschlossene ausblenden")
+        btn_clear = QPushButton("Liste leeren")
         btn_clear.clicked.connect(self.dl_mgr.clear_finished)
         top.addWidget(self.summary_lbl, 1)
         top.addWidget(btn_clear)
         v.addLayout(top)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Podcast-Folge", "Podcast", "Status", "Fortschritt", "Aktion"])
+        self.table.setHorizontalHeaderLabels(["Folge", "Podcast", "Status", "Fortschritt", "Aktion"])
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
@@ -66,17 +66,15 @@ class DownloadsActivityDialog(QDialog):
     def refresh(self) -> None:
         jobs = self.dl_mgr.list_jobs()
         active = self.dl_mgr.active_count
-        self.summary_lbl.setText(
-            f"Aktive Hintergrund-Downloads: {active}  •  Gesamt in Liste: {len(jobs)}"
-        )
+        self.summary_lbl.setText(f"Aktiv: {active}  ·  Gesamt: {len(jobs)}")
         self.table.clearContents()
         self.table.setRowCount(len(jobs))
         status_labels = {
-            "queued": "⏳ Warteschlange",
-            "downloading": "⬇ Lädt herunter...",
-            "finished": "✅ Abgeschlossen",
-            "failed": "⚠️ Fehler",
-            "cancelled": "🚫 Abgebrochen",
+            "queued": "Wartend",
+            "downloading": "Lädt",
+            "finished": "Fertig",
+            "failed": "Fehler",
+            "cancelled": "Abgebrochen",
         }
         for r, job in enumerate(jobs):
             self.table.setRowHeight(r, 34)

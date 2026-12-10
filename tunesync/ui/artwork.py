@@ -82,8 +82,8 @@ def make_cover_pixmap(
         painter.setBrush(QColor(255, 255, 255, 32))
         painter.drawEllipse(QRectF(-size * 0.2, -size * 0.2, size * 0.85, size * 0.85))
 
-        # Initialen / Note in der Mitte
-        initials = "".join(w[0].upper() for w in (title or "♪").split()[:2] if w.isalnum()) or "♪"
+        # Initialen in der Mitte
+        initials = "".join(w[0].upper() for w in (title or "TS").split()[:2] if w.isalnum()) or "TS"
         font_big = QFont("Inter", max(14, int(size * 0.24)), QFont.Weight.Bold)
         painter.setFont(font_big)
         painter.setPen(QColor(255, 255, 255, 235))

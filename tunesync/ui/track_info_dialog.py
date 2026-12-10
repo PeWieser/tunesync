@@ -102,14 +102,14 @@ class TrackInfoDialog(QDialog):
 
         self.rating_combo = QComboBox(det_tab)
         for stars in range(6):
-            lbl = "Keine Wertung" if stars == 0 else ("★" * stars + "☆" * (5 - stars))
+            lbl = "Keine" if stars == 0 else f"{stars} / 5"
             self.rating_combo.addItem(lbl, stars)
         self.rating_combo.setCurrentIndex(max(0, min(5, int(self.track.get("rating") or 0))))
 
         self.kind_combo = QComboBox(det_tab)
         self.kind_combo.addItem("Musik", "music")
-        self.kind_combo.addItem("Hörbuch (Audiobook)", "audiobook")
-        self.kind_combo.addItem("Musikvideo / Film", "video")
+        self.kind_combo.addItem("Hörbuch", "audiobook")
+        self.kind_combo.addItem("Video", "video")
         idx_k = self.kind_combo.findData(self.track.get("media_kind") or "music")
         if idx_k >= 0:
             self.kind_combo.setCurrentIndex(idx_k)
@@ -138,7 +138,7 @@ class TrackInfoDialog(QDialog):
         cov_center.addWidget(self.large_cover_lbl)
         cov_center.addStretch()
         cov_lay.addLayout(cov_center)
-        choose_cov_btn = QPushButton("Neues Cover-Bild auswählen (JPG / PNG) …", cov_tab)
+        choose_cov_btn = QPushButton("Cover auswählen…", cov_tab)
         choose_cov_btn.clicked.connect(self._choose_cover)
         cov_lay.addWidget(choose_cov_btn)
         cov_lay.addStretch()
@@ -148,7 +148,7 @@ class TrackInfoDialog(QDialog):
         # Tab 3: Liedtext (Lyrics)
         lyr_tab = QWidget(self)
         lyr_lay = QVBoxLayout(lyr_tab)
-        lyr_lay.addWidget(QLabel("Eigener Liedtext / Shownotes (wird in USLT / ©lyr / Vorbis gespeichert):"))
+        lyr_lay.addWidget(QLabel("Liedtext"))
         self.lyrics_edit = QPlainTextEdit(str(self.track.get("lyrics") or ""), lyr_tab)
         lyr_lay.addWidget(self.lyrics_edit, 1)
         self.tabs.addTab(lyr_tab, "Liedtext")
@@ -171,7 +171,7 @@ class TrackInfoDialog(QDialog):
         btns.addStretch()
         cancel_btn = QPushButton("Abbrechen", self)
         cancel_btn.clicked.connect(self.reject)
-        ok_btn = QPushButton("OK (In Datei && Mediathek speichern)", self)
+        ok_btn = QPushButton("Speichern", self)
         ok_btn.setObjectName("PrimaryBtn")
         ok_btn.clicked.connect(self._save)
         btns.addWidget(cancel_btn)
@@ -180,7 +180,7 @@ class TrackInfoDialog(QDialog):
 
     def _refresh_cover_preview(self, img_path: str) -> None:
         pix = make_cover_pixmap(
-            str(self.track.get("album") or self.track.get("title") or "♪"),
+            str(self.track.get("album") or self.track.get("title") or "TS"),
             str(self.track.get("artist") or ""),
             artwork_path=img_path,
             size=64,
@@ -190,7 +190,7 @@ class TrackInfoDialog(QDialog):
 
     def _refresh_large_cover(self, img_path: str) -> None:
         pix = make_cover_pixmap(
-            str(self.track.get("album") or self.track.get("title") or "♪"),
+            str(self.track.get("album") or self.track.get("title") or "TS"),
             str(self.track.get("artist") or ""),
             artwork_path=img_path,
             size=210,

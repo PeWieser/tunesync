@@ -1,25 +1,23 @@
-"""Authentisches iTunes / Apple Music inspiriertes Stylesheet für PyQt6 unter Linux."""
+"""Reduziertes Desktop-Stylesheet nach Apple Human Interface Guidelines (Clarity, Deference, Depth)."""
 
 ITUNES_QSS = """
 QMainWindow, QDialog {
-    background-color: #f5f5f7;
+    background-color: #f6f6f8;
     color: #1d1d1f;
     font-family: "Inter", "Ubuntu", "Cantarell", "Segoe UI", sans-serif;
     font-size: 13px;
 }
 
-/* Obere iTunes Transport- & LCD-Leiste */
+/* Obere Toolbar: Flache, ruhige Oberfläche statt 2000er Farbverlauf */
 QFrame#TopToolbar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 #ededf0, stop:0.5 #e2e2e6, stop:1 #d5d5da);
-    border-bottom: 1px solid #b8b8bf;
+    background-color: #f2f2f5;
+    border-bottom: 1px solid #dcdce2;
 }
 
 QFrame#LcdDisplay {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 #fbfbfd, stop:1 #ececf0);
-    border: 1px solid #c4c4cb;
-    border-radius: 7px;
+    background-color: #ffffff;
+    border: 1px solid #dcdce2;
+    border-radius: 8px;
 }
 
 QLabel#LcdTitle {
@@ -35,40 +33,52 @@ QLabel#LcdSub {
 
 QPushButton#TransportBtn {
     background-color: transparent;
-    border: 1px solid transparent;
+    border: none;
     border-radius: 15px;
-    font-size: 15px;
-    font-weight: bold;
-    color: #2c2c2e;
     min-width: 30px;
     min-height: 30px;
+    padding: 0px;
 }
 
 QPushButton#TransportBtn:hover {
-    background-color: rgba(0, 0, 0, 0.07);
+    background-color: rgba(0, 0, 0, 0.06);
 }
 
 QPushButton#PlayPauseBtn {
     background-color: #007aff;
     border: none;
-    border-radius: 18px;
-    font-size: 16px;
-    font-weight: bold;
-    color: #ffffff;
-    min-width: 36px;
-    min-height: 36px;
+    border-radius: 17px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0px;
 }
 
 QPushButton#PlayPauseBtn:hover {
-    background-color: #0062cc;
+    background-color: #0066d6;
 }
 
-/* Suchfeld oben rechts */
+QPushButton#SkipBtn {
+    background-color: transparent;
+    border: 1px solid #d4d4dc;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 7px;
+    color: #3a3a3c;
+    min-height: 24px;
+}
+
+QPushButton#SkipBtn:hover {
+    background-color: #ffffff;
+    border-color: #a8a8b3;
+}
+
+/* Suchfeld */
 QLineEdit#SearchBox {
     background-color: #ffffff;
-    border: 1px solid #c6c6cc;
-    border-radius: 13px;
-    padding: 4px 12px;
+    border: 1px solid #d4d4dc;
+    border-radius: 7px;
+    padding: 5px 10px;
     font-size: 12px;
     color: #1d1d1f;
 }
@@ -77,39 +87,75 @@ QLineEdit#SearchBox:focus {
     border: 1px solid #007aff;
 }
 
-/* Linke iTunes Quellen-Seitenleiste */
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
+    background-color: #ffffff;
+    border: 1px solid #d4d4dc;
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: #1d1d1f;
+}
+
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {
+    border: 1px solid #007aff;
+}
+
+/* Linke Seitenleiste (Source List nach HIG) */
 QTreeWidget#SourceSidebar {
-    background-color: #e8e9ed;
+    background-color: #efeff3;
     border: none;
-    border-right: 1px solid #cbcbd0;
+    border-right: 1px solid #dcdce2;
     outline: 0;
-    padding-top: 6px;
+    padding-top: 8px;
     font-size: 13px;
+    selection-background-color: transparent;
+    show-decoration-selected: 0;
+}
+
+QTreeWidget#SourceSidebar::branch {
+    background-color: transparent;
+}
+
+QTreeWidget#SourceSidebar::branch:selected {
+    background-color: transparent;
 }
 
 QTreeWidget#SourceSidebar::item {
     height: 28px;
     padding-left: 6px;
     border-radius: 6px;
-    margin: 1px 6px;
+    margin: 1px 8px;
     color: #1d1d1f;
 }
 
+QTreeWidget#SourceSidebar::item:disabled {
+    color: #86868b;
+    font-size: 11px;
+    font-weight: 600;
+    height: 24px;
+    margin-top: 6px;
+}
+
 QTreeWidget#SourceSidebar::item:selected {
-    background-color: #007aff;
-    color: #ffffff;
+    background-color: #dcdce4;
+    color: #1d1d1f;
     font-weight: 600;
 }
 
-QTreeWidget#SourceSidebar::item:hover:!selected {
-    background-color: rgba(0, 0, 0, 0.05);
+QTreeWidget#SourceSidebar::item:hover:!selected:!disabled {
+    background-color: rgba(0, 0, 0, 0.04);
 }
 
-/* Tabellen wie in iTunes (alternierende Zeilen, klare Header) */
+QFrame#SidebarFooter {
+    background-color: #efeff3;
+    border-top: 1px solid #dcdce2;
+    border-right: 1px solid #dcdce2;
+}
+
+/* Tabellen: Ruhig, ohne vertikale Gitterlinien */
 QTableWidget {
     background-color: #ffffff;
-    alternate-background-color: #f7f8fa;
-    gridline-color: #ededf0;
+    alternate-background-color: #fafafa;
+    gridline-color: transparent;
     border: none;
     selection-background-color: #007aff;
     selection-color: #ffffff;
@@ -117,177 +163,131 @@ QTableWidget {
 }
 
 QHeaderView::section {
-    background-color: #f2f2f5;
-    color: #515154;
+    background-color: #ffffff;
+    color: #86868b;
     font-weight: 600;
     font-size: 11px;
-    padding: 5px 8px;
+    padding: 6px 8px;
     border: none;
-    border-right: 1px solid #e0e0e5;
-    border-bottom: 1px solid #d1d1d6;
+    border-bottom: 1px solid #e5e5ea;
 }
 
-/* Standard-Buttons & Primär-Aktionen */
+/* Buttons: Ein einziger Primär-Akzent (#007aff), Sekundär-Buttons ruhig */
 QPushButton {
     background-color: #ffffff;
-    border: 1px solid #c7c7cc;
+    border: 1px solid #d4d4dc;
     border-radius: 6px;
-    padding: 5px 12px;
+    padding: 5px 11px;
     color: #1d1d1f;
     font-weight: 500;
 }
 
 QPushButton:hover {
-    background-color: #f0f0f5;
+    background-color: #f2f2f7;
 }
 
 QPushButton#PrimaryBtn {
     background-color: #007aff;
-    border: 1px solid #006ae6;
+    border: 1px solid #0070eb;
     color: #ffffff;
     font-weight: 600;
-    padding: 6px 15px;
+    padding: 5px 13px;
 }
 
 QPushButton#PrimaryBtn:hover {
-    background-color: #0062cc;
+    background-color: #0066d6;
 }
 
-QPushButton#AccentPurpleBtn {
-    background-color: #8e44ad;
-    border: 1px solid #7d3c98;
-    color: #ffffff;
-    font-weight: 600;
-    padding: 6px 14px;
-}
-
-QPushButton#AccentPurpleBtn:hover {
-    background-color: #732d91;
-}
-
-/* Karten für Geräte-Übersicht & Podcast-Details */
-QFrame#Card {
-    background-color: #ffffff;
-    border: 1px solid #dcdce2;
-    border-radius: 10px;
-}
-
-QFrame#HeaderBar {
-    background-color: #ffffff;
-    border-bottom: 1px solid #e0e0e6;
-}
-
-QFrame#PodSettingsBar {
-    background-color: #f5f3f9;
-    border-bottom: 1px solid #dcd6e8;
-}
-
-QFrame#SidebarFooter {
-    background-color: #dfe0e5;
-    border-top: 1px solid #c5c5cc;
-    border-right: 1px solid #cbcbd0;
-}
-
-QTabWidget::pane {
-    border: 1px solid #d6d6dc;
-    border-radius: 8px;
-    background: #ffffff;
-}
-
-QTabBar::tab {
-    background: #e9e9ee;
-    border: 1px solid #d1d1d6;
-    padding: 6px 16px;
-    margin-right: 2px;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    color: #3a3a3c;
-}
-
-QTabBar::tab:selected {
-    background: #ffffff;
-    color: #007aff;
-    font-weight: 600;
-    border-bottom-color: #ffffff;
-}
-
-/* iTunes Cover-Grid-Ansicht (QListWidget IconMode) */
-QListWidget#CoverGrid {
-    background-color: #ffffff;
-    border: none;
-    outline: 0;
-    padding: 14px;
-}
-
-QListWidget#CoverGrid::item {
-    background-color: transparent;
-    border-radius: 10px;
-    padding: 8px;
-    color: #1d1d1f;
-}
-
-QListWidget#CoverGrid::item:hover {
-    background-color: #f2f4f9;
-}
-
-QListWidget#CoverGrid::item:selected {
-    background-color: #e5f0ff;
-    color: #0055cc;
-    font-weight: 600;
-}
-
-/* Segment-Umschalter (Liste / Cover-Grid) */
+/* Segment-Umschalter */
 QPushButton#SegBtn {
-    background-color: #efeff4;
-    border: 1px solid #c7c7cc;
-    padding: 5px 14px;
-    min-width: 86px;
+    background-color: #ececf1;
+    border: 1px solid #d4d4dc;
+    padding: 4px 12px;
+    min-width: 68px;
     font-size: 12px;
     color: #3a3a3c;
 }
 
 QPushButton#SegBtn:checked {
-    background-color: #007aff;
-    border-color: #006ae6;
-    color: #ffffff;
+    background-color: #ffffff;
+    border-color: #b8b8c4;
+    color: #1d1d1f;
     font-weight: 600;
 }
 
-/* Untere Status- & Speicherbalken-Leiste */
-QFrame#BottomStatusBar {
-    background-color: #ebebf0;
-    border-top: 1px solid #c8c8ce;
+/* Karten & Container */
+QFrame#Card {
+    background-color: #ffffff;
+    border: 1px solid #e2e2e8;
+    border-radius: 10px;
 }
 
-QSlider::groove:horizontal {
-    height: 4px;
-    background: #d1d1d6;
-    border-radius: 2px;
+QFrame#HeaderBar {
+    background-color: #ffffff;
+    border-bottom: 1px solid #e5e5ea;
 }
 
-QSlider::sub-page:horizontal {
-    background: #007aff;
-    border-radius: 2px;
+QFrame#PodSettingsBar {
+    background-color: #f8f8fa;
+    border-bottom: 1px solid #e5e5ea;
 }
 
-QSlider::handle:horizontal {
+QTabWidget::pane {
+    border: 1px solid #e2e2e8;
+    border-radius: 8px;
     background: #ffffff;
-    border: 1px solid #8e8e93;
-    width: 12px;
-    height: 12px;
-    margin: -5px 0;
-    border-radius: 6px;
 }
 
-/* Klassischer 3-Spalten-Browser (Strg+B: Genres | Künstler | Alben) */
+QTabBar::tab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 7px 14px;
+    margin-right: 4px;
+    color: #6e6e73;
+    font-weight: 500;
+}
+
+QTabBar::tab:selected {
+    color: #1d1d1f;
+    font-weight: 600;
+    border-bottom: 2px solid #007aff;
+}
+
+/* Cover-Grid */
+QListWidget#CoverGrid {
+    background-color: #ffffff;
+    border: none;
+    outline: 0;
+    padding: 16px;
+}
+
+QListWidget#CoverGrid::item {
+    background-color: transparent;
+    border-radius: 8px;
+    padding: 8px;
+    color: #1d1d1f;
+}
+
+QListWidget#CoverGrid::item:hover {
+    background-color: #f4f4f8;
+}
+
+QListWidget#CoverGrid::item:selected {
+    background-color: #e8f1ff;
+    color: #0055cc;
+    font-weight: 600;
+}
+
+/* 3-Spalten-Browser */
 QFrame#ColumnBrowser {
-    background-color: #f4f5f8;
-    border-bottom: 1px solid #cfd0d6;
+    background-color: #f8f8fa;
+    border-bottom: 1px solid #e5e5ea;
 }
 
 QFrame#ColumnBrowser QListWidget {
     background-color: #ffffff;
-    border: 1px solid #dcdce2;
+    border: 1px solid #e2e2e8;
     border-radius: 6px;
     font-size: 12px;
     outline: 0;
@@ -303,20 +303,60 @@ QFrame#ColumnBrowser QListWidget::item:selected {
     font-weight: 600;
 }
 
-/* Kompakte Podcast-Skip- & Tempo-Buttons in der oberen Transportleiste */
-QPushButton#SkipBtn {
-    background-color: rgba(255, 255, 255, 0.72);
-    border: 1px solid #c4c4cc;
-    border-radius: 12px;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 3px 8px;
-    color: #2c2c2e;
-    min-height: 24px;
+/* Untere Statusleiste */
+QFrame#BottomStatusBar {
+    background-color: #f2f2f5;
+    border-top: 1px solid #dcdce2;
 }
 
-QPushButton#SkipBtn:hover {
-    background-color: #ffffff;
-    border-color: #007aff;
+QProgressBar {
+    background-color: #e5e5ea;
+    border: none;
+    border-radius: 4px;
+}
+
+QProgressBar::chunk {
+    background-color: #007aff;
+    border-radius: 4px;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #d8d8de;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background: #007aff;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    background: #ffffff;
+    border: 1px solid #98989f;
+    width: 12px;
+    height: 12px;
+    margin: -5px 0;
+    border-radius: 6px;
+}
+
+QSlider::groove:vertical {
+    width: 4px;
+    background: #d8d8de;
+    border-radius: 2px;
+}
+
+QSlider::add-page:vertical {
+    background: #007aff;
+    border-radius: 2px;
+}
+
+QSlider::handle:vertical {
+    background: #ffffff;
+    border: 1px solid #98989f;
+    width: 12px;
+    height: 12px;
+    margin: 0 -5px;
+    border-radius: 6px;
 }
 """

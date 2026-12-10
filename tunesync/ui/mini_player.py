@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 
 from ..core.player import AudioPlayerBackend
 from .artwork import make_cover_pixmap
+from .icons import make_glyph_icon
 
 
 def _fmt_sec(seconds: float) -> str:
@@ -132,7 +133,7 @@ class MiniPlayerWindow(QWidget):
         top_hdr = QHBoxLayout()
         self.title_lbl = QLabel("Keine Wiedergabe")
         self.title_lbl.setObjectName("MiniTitle")
-        self.expand_btn = QPushButton("⤢ Vollansicht")
+        self.expand_btn = QPushButton("Vollansicht")
         self.expand_btn.setObjectName("ExpandBtn")
         self.expand_btn.clicked.connect(self._restore_main)
         top_hdr.addWidget(self.title_lbl, 1)
@@ -157,20 +158,23 @@ class MiniPlayerWindow(QWidget):
         right.addLayout(scrub)
 
         ctrls = QHBoxLayout()
-        btn_prev = QPushButton("⏮")
+        btn_prev = QPushButton()
+        btn_prev.setIcon(make_glyph_icon("prev", "#ffffff", 14))
         btn_prev.setObjectName("MiniCtrl")
         btn_prev.clicked.connect(self.prev_requested.emit)
 
-        self.btn_play = QPushButton("▶")
+        self.btn_play = QPushButton()
+        self.btn_play.setIcon(make_glyph_icon("play", "#ffffff", 16))
         self.btn_play.setObjectName("MiniPlay")
         self.btn_play.clicked.connect(self.player.toggle_play_pause)
 
-        btn_next = QPushButton("⏭")
+        btn_next = QPushButton()
+        btn_next.setIcon(make_glyph_icon("next", "#ffffff", 14))
         btn_next.setObjectName("MiniCtrl")
         btn_next.clicked.connect(self.next_requested.emit)
 
-        vol_ico = QLabel("🔊")
-        vol_ico.setStyleSheet("color: #aeaeb4; font-size: 12px;")
+        vol_ico = QLabel()
+        vol_ico.setPixmap(make_glyph_icon("volume", "#aeaeb4", 15).pixmap(15, 15))
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(80)
@@ -189,7 +193,9 @@ class MiniPlayerWindow(QWidget):
 
         # Player-Signale koppeln
         self.player.state_changed.connect(
-            lambda st: self.btn_play.setText("⏸" if st == "playing" else "▶")
+            lambda st: self.btn_play.setIcon(
+                make_glyph_icon("pause" if st == "playing" else "play", "#ffffff", 16)
+            )
         )
         self.player.duration_changed.connect(self._on_dur)
         self.player.position_changed.connect(self._on_pos)

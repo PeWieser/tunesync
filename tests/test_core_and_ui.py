@@ -186,8 +186,8 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
         mount_point=str(tmp_path / "afc"),
     )
     assert "74%" in dev_chg.battery_status_label()
-    assert "Wird geladen" in dev_chg.battery_status_label()
-    assert "⚡74%" == dev_chg.battery_badge_short()
+    assert "Lädt" in dev_chg.battery_status_label()
+    assert "74%+" == dev_chg.battery_badge_short()
 
     dev_dis = AppleDevice(
         udid="SIM-BATT-2",
@@ -197,7 +197,6 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
         battery_charging=False,
     )
     assert "18%" in dev_dis.battery_status_label()
-    assert "Entlädt" in dev_dis.battery_status_label()
 
     # 2. Erzeuge 14 Podcast-Episoden und lade sie über den BackgroundDownloadManager herunter
     items_xml = []

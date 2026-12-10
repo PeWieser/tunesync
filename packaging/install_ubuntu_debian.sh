@@ -57,4 +57,4 @@ Keywords=iTunes;iPhone;iPod;Podcast;Sync;Apple;Music;
 EOF
 
 echo ""
-echo "✅ Installation abgeschlossen! Starte die Anwendung über dein App-Menü ('TuneSync') oder per Terminal mit: tunesync"
+echo "Installation abgeschlossen. Starte die Anwendung über das App-Menü ('TuneSync') oder per Terminal mit: tunesync"

@@ -81,8 +81,8 @@ class PodcastDirectoryDialog(QDialog):
         self._sub_worker: Optional[SubscribeWorker] = None
         self._results: list[dict[str, Any]] = []
 
-        self.setWindowTitle("Podcast abonnieren — Apple Podcast Verzeichnis & RSS")
-        self.resize(780, 520)
+        self.setWindowTitle("Podcast abonnieren")
+        self.resize(740, 480)
 
         layout = QVBoxLayout(self)
         tabs = QTabWidget(self)
@@ -94,7 +94,7 @@ class PodcastDirectoryDialog(QDialog):
 
         search_row = QHBoxLayout()
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Im offiziellen iTunes / Apple Podcast Katalog suchen (z. B. 'Zeit Verbrechen', 'Lanz & Precht', 'Linux')...")
+        self.search_input.setPlaceholderText("Podcast-Katalog durchsuchen…")
         self.search_input.returnPressed.connect(self._start_search)
         self.search_btn = QPushButton("Suchen")
         self.search_btn.setObjectName("PrimaryBtn")
@@ -104,7 +104,7 @@ class PodcastDirectoryDialog(QDialog):
         dir_layout.addLayout(search_row)
 
         self.results_table = QTableWidget(0, 4)
-        self.results_table.setHorizontalHeaderLabels(["Podcast-Titel", "Autor / Studio", "Kategorie", "Folgen"])
+        self.results_table.setHorizontalHeaderLabels(["Titel", "Autor", "Kategorie", "Folgen"])
         self.results_table.setAlternatingRowColors(True)
         self.results_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.results_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -118,39 +118,39 @@ class PodcastDirectoryDialog(QDialog):
         dir_layout.addWidget(self.results_table, 1)
 
         opts_row = QHBoxLayout()
-        self.auto_dl_chk = QCheckBox("Neue Folgen automatisch herunterladen (wie iTunes)")
+        self.auto_dl_chk = QCheckBox("Neue Folgen automatisch laden")
         self.auto_dl_chk.setChecked(True)
         opts_row.addWidget(self.auto_dl_chk)
         opts_row.addStretch()
-        opts_row.addWidget(QLabel("Folgen behalten:"))
+        opts_row.addWidget(QLabel("Behalten:"))
         self.keep_combo = QComboBox()
-        self.keep_combo.addItem("Alle ungespielten Folgen", "unplayed")
-        self.keep_combo.addItem("Letzte 3 Folgen", "last_3")
-        self.keep_combo.addItem("Letzte 5 Folgen", "last_5")
-        self.keep_combo.addItem("Letzte 10 Folgen", "last_10")
-        self.keep_combo.addItem("Alle Folgen behalten", "all")
+        self.keep_combo.addItem("Ungespielte", "unplayed")
+        self.keep_combo.addItem("Letzte 3", "last_3")
+        self.keep_combo.addItem("Letzte 5", "last_5")
+        self.keep_combo.addItem("Letzte 10", "last_10")
+        self.keep_combo.addItem("Alle", "all")
         opts_row.addWidget(self.keep_combo)
         dir_layout.addLayout(opts_row)
 
         action_row = QHBoxLayout()
-        self.status_lbl = QLabel("Tipp: Wähle einen Podcast aus der Liste und klicke auf 'Abonnieren'.")
-        self.sub_selected_btn = QPushButton("Ausgewählten Podcast abonnieren")
-        self.sub_selected_btn.setObjectName("AccentPurpleBtn")
+        self.status_lbl = QLabel("Bereit")
+        self.sub_selected_btn = QPushButton("Abonnieren")
+        self.sub_selected_btn.setObjectName("PrimaryBtn")
         self.sub_selected_btn.clicked.connect(self._subscribe_selected)
         action_row.addWidget(self.status_lbl, 1)
         action_row.addWidget(self.sub_selected_btn)
         dir_layout.addLayout(action_row)
 
-        tabs.addTab(dir_tab, "Apple Podcast Katalog")
+        tabs.addTab(dir_tab, "Katalog")
 
         # --- Tab 2: Direkte RSS-Feed-URL oder OPML ---
         rss_tab = QWidget()
         rss_layout = QVBoxLayout(rss_tab)
-        rss_layout.addWidget(QLabel("<b>Podcast per RSS-/Atom-Feed-URL abonnieren</b> (entspricht 'Erweitert → Podcast abonnieren...' in iTunes):"))
+        rss_layout.addWidget(QLabel("<b>RSS-Feed-URL</b>"))
         url_row = QHBoxLayout()
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("https://beispiel.de/podcast/feed.xml")
-        self.sub_url_btn = QPushButton("Feed abonnieren")
+        self.sub_url_btn = QPushButton("Abonnieren")
         self.sub_url_btn.setObjectName("PrimaryBtn")
         self.sub_url_btn.clicked.connect(self._subscribe_by_url)
         url_row.addWidget(self.url_input, 1)
@@ -158,13 +158,13 @@ class PodcastDirectoryDialog(QDialog):
         rss_layout.addLayout(url_row)
 
         rss_layout.addSpacing(18)
-        rss_layout.addWidget(QLabel("<b>OPML-Abonnementliste aus iTunes / anderen Podcast-Apps importieren:</b>"))
-        opml_btn = QPushButton("OPML-Datei importieren...")
+        rss_layout.addWidget(QLabel("<b>OPML-Import</b>"))
+        opml_btn = QPushButton("OPML importieren…")
         opml_btn.clicked.connect(self._import_opml)
         rss_layout.addWidget(opml_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         rss_layout.addStretch()
 
-        tabs.addTab(rss_tab, "RSS-Feed URL / OPML")
+        tabs.addTab(rss_tab, "RSS / OPML")
 
     def _start_search(self) -> None:
         q = self.search_input.text().strip()
