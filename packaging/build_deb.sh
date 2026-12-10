@@ -7,7 +7,7 @@ set -euo pipefail
 SRC_ROOT="${PROJECT_ROOT}"
 BUILD_ROOT="/tmp/tunesync-build/builds/deb_pkg"
 OUT_DIR="/tmp/tunesync-build/builds/dist"
-VERSION="1.3.0"
+VERSION="2.0.0"
 PKG_NAME="tunesync_${VERSION}_all"
 
 rm -rf "${BUILD_ROOT}"
@@ -19,7 +19,9 @@ mkdir -p "${BUILD_ROOT}/${PKG_NAME}/usr/share/icons/hicolor/scalable/apps"
 mkdir -p "${OUT_DIR}"
 
 cp -r "${SRC_ROOT}/tunesync" "${SRC_ROOT}/assets" "${BUILD_ROOT}/${PKG_NAME}/opt/tunesync/"
-cp "${SRC_ROOT}/assets/tunesync.svg" "${BUILD_ROOT}/${PKG_NAME}/usr/share/icons/hicolor/scalable/apps/tunesync.svg"
+cp "${SRC_ROOT}/flatpak/io.github.tunesync.TuneSync.svg" "${BUILD_ROOT}/${PKG_NAME}/usr/share/icons/hicolor/scalable/apps/io.github.tunesync.TuneSync.svg"
+mkdir -p "${BUILD_ROOT}/${PKG_NAME}/usr/share/metainfo"
+cp "${SRC_ROOT}/flatpak/io.github.tunesync.TuneSync.metainfo.xml" "${BUILD_ROOT}/${PKG_NAME}/usr/share/metainfo/"
 
 cat > "${BUILD_ROOT}/${PKG_NAME}/usr/bin/tunesync" <<'EOF'
 #!/usr/bin/env bash
@@ -28,19 +30,7 @@ exec python3 -m tunesync.main "$@"
 EOF
 chmod 0755 "${BUILD_ROOT}/${PKG_NAME}/usr/bin/tunesync"
 
-cat > "${BUILD_ROOT}/${PKG_NAME}/usr/share/applications/tunesync.desktop" <<'EOF'
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=TuneSync
-GenericName=Medien, Podcasts & Apple-Sync
-Comment=Native iTunes-inspirierte Medien-, Podcast- und Apple-Sync-Anwendung für Linux
-Exec=/usr/bin/tunesync
-Icon=tunesync
-Terminal=false
-Categories=AudioVideo;Audio;Player;
-Keywords=iTunes;Apple;iPhone;iPad;iPod;Podcast;Music;Sync;
-EOF
+cp "${SRC_ROOT}/flatpak/io.github.tunesync.TuneSync.desktop" "${BUILD_ROOT}/${PKG_NAME}/usr/share/applications/io.github.tunesync.TuneSync.desktop"
 
 cat > "${BUILD_ROOT}/${PKG_NAME}/DEBIAN/control" <<EOF
 Package: tunesync

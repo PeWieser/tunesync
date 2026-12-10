@@ -198,21 +198,55 @@ QPushButton#PrimaryBtn:hover {
     background-color: #0066d6;
 }
 
-/* Segment-Umschalter */
+/* Reine Icon-Buttons (selbsterklärend, kein Text) */
+QPushButton#IconBtn {
+    background-color: #ffffff;
+    border: 1px solid #d4d4dc;
+    border-radius: 7px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0px;
+}
+
+QPushButton#IconBtn:hover {
+    background-color: #f2f2f7;
+    border-color: #b8b8c4;
+}
+
+QPushButton#IconPrimaryBtn {
+    background-color: #007aff;
+    border: 1px solid #0070eb;
+    border-radius: 7px;
+    min-width: 32px;
+    max-width: 32px;
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0px;
+}
+
+QPushButton#IconPrimaryBtn:hover {
+    background-color: #0066d6;
+}
+
+/* Reine Icon-Segment-Umschalter */
 QPushButton#SegBtn {
     background-color: #ececf1;
     border: 1px solid #d4d4dc;
-    padding: 4px 12px;
-    min-width: 68px;
-    font-size: 12px;
+    border-radius: 7px;
+    padding: 0px;
+    min-width: 32px;
+    max-width: 32px;
+    min-height: 28px;
+    max-height: 28px;
     color: #3a3a3c;
 }
 
 QPushButton#SegBtn:checked {
     background-color: #ffffff;
-    border-color: #b8b8c4;
-    color: #1d1d1f;
-    font-weight: 600;
+    border-color: #a8a8b5;
+    color: #007aff;
 }
 
 /* Karten & Container */

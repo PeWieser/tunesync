@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from ..core.database import Database
 from ..core.player import EQ_BAND_LABELS, ITUNES_EQ_PRESETS, AudioPlayerBackend
+from .icons import make_glyph_icon
 
 
 class EqualizerDialog(QDialog):
@@ -42,15 +43,17 @@ class EqualizerDialog(QDialog):
         root.setSpacing(12)
 
         top_row = QHBoxLayout()
-        top_row.addWidget(QLabel("<b>Preset:</b>"))
         self.preset_combo = QComboBox(self)
         for name in ITUNES_EQ_PRESETS:
             self.preset_combo.addItem(name, name)
-        self.preset_combo.addItem("Benutzerdefiniert", "Custom")
+        self.preset_combo.addItem("Eigenes", "Custom")
         self.preset_combo.currentIndexChanged.connect(self._on_preset_selected)
         top_row.addWidget(self.preset_combo, 1)
 
-        reset_btn = QPushButton("Zurücksetzen", self)
+        reset_btn = QPushButton(self)
+        reset_btn.setObjectName("IconBtn")
+        reset_btn.setIcon(make_glyph_icon("restore", "#3a3a3c", 15))
+        reset_btn.setToolTip("Auf 0 dB zurücksetzen")
         reset_btn.clicked.connect(self._reset_flat)
         top_row.addWidget(reset_btn)
         root.addLayout(top_row)
@@ -100,13 +103,18 @@ class EqualizerDialog(QDialog):
 
         # Crossfade-Zeile
         cf_row = QHBoxLayout()
-        cf_row.addWidget(QLabel("<b>Überblenden:</b>"))
+        cf_icon = QLabel(self)
+        cf_icon.setPixmap(make_glyph_icon("sync", "#6e6e73", 15).pixmap(15, 15))
+        cf_icon.setToolTip("Titel-Überblendung (Crossfade)")
+        cf_row.addWidget(cf_icon)
         self.cf_slider = QSlider(Qt.Orientation.Horizontal, self)
         self.cf_slider.setRange(0, 12)
-        self.cf_lbl = QLabel("Aus", self)
-        self.cf_lbl.setFixedWidth(72)
+        self.cf_slider.setToolTip("Titel-Überblendung in Sekunden")
+        self.cf_lbl = QLabel("0 s", self)
+        self.cf_lbl.setFixedWidth(44)
+        self.cf_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.cf_slider.valueChanged.connect(
-            lambda v: self.cf_lbl.setText("Aus" if v == 0 else f"{v} s")
+            lambda v: self.cf_lbl.setText(f"{v} s")
         )
         cf_row.addWidget(self.cf_slider, 1)
         cf_row.addWidget(self.cf_lbl)
@@ -114,10 +122,15 @@ class EqualizerDialog(QDialog):
 
         btns = QHBoxLayout()
         btns.addStretch()
-        close_btn = QPushButton("Abbrechen", self)
+        close_btn = QPushButton(self)
+        close_btn.setObjectName("IconBtn")
+        close_btn.setIcon(make_glyph_icon("close", "#3a3a3c", 15))
+        close_btn.setToolTip("Abbrechen")
         close_btn.clicked.connect(self.reject)
-        apply_btn = QPushButton("Anwenden", self)
-        apply_btn.setObjectName("PrimaryBtn")
+        apply_btn = QPushButton(self)
+        apply_btn.setObjectName("IconPrimaryBtn")
+        apply_btn.setIcon(make_glyph_icon("check", "#ffffff", 15))
+        apply_btn.setToolTip("Übernehmen")
         apply_btn.clicked.connect(self._apply_and_close)
         btns.addWidget(close_btn)
         btns.addWidget(apply_btn)

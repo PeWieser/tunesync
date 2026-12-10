@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.download_manager import BackgroundDownloadManager
+from .icons import make_glyph_icon
 
 
 def _mb(b: int) -> str:
@@ -37,16 +38,19 @@ class DownloadsActivityDialog(QDialog):
 
         v = QVBoxLayout(self)
         top = QHBoxLayout()
-        self.summary_lbl = QLabel("Keine aktiven Downloads")
+        self.summary_lbl = QLabel("0")
         self.summary_lbl.setStyleSheet("font-weight: 600;")
-        btn_clear = QPushButton("Liste leeren")
+        btn_clear = QPushButton()
+        btn_clear.setObjectName("IconBtn")
+        btn_clear.setIcon(make_glyph_icon("trash", "#3a3a3c", 15))
+        btn_clear.setToolTip("Abgeschlossene leeren")
         btn_clear.clicked.connect(self.dl_mgr.clear_finished)
         top.addWidget(self.summary_lbl, 1)
         top.addWidget(btn_clear)
         v.addLayout(top)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Folge", "Podcast", "Status", "Fortschritt", "Aktion"])
+        self.table.setHorizontalHeaderLabels(["Folge", "Sendung", "", "", ""])
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
@@ -66,24 +70,28 @@ class DownloadsActivityDialog(QDialog):
     def refresh(self) -> None:
         jobs = self.dl_mgr.list_jobs()
         active = self.dl_mgr.active_count
-        self.summary_lbl.setText(f"Aktiv: {active}  ·  Gesamt: {len(jobs)}")
+        self.summary_lbl.setText(f"{active} / {len(jobs)}" if jobs else "—")
         self.table.clearContents()
         self.table.setRowCount(len(jobs))
-        status_labels = {
-            "queued": "Wartend",
-            "downloading": "Lädt",
-            "finished": "Fertig",
-            "failed": "Fehler",
-            "cancelled": "Abgebrochen",
+        status_icons = {
+            "queued": ("cloud", "#8e8e93", "Wartend"),
+            "downloading": ("download", "#007aff", "Lädt"),
+            "finished": ("check_circle", "#34c759", "Fertig"),
+            "failed": ("close", "#ff3b30", "Fehler"),
+            "cancelled": ("minus", "#8e8e93", "Abgebrochen"),
         }
         for r, job in enumerate(jobs):
             self.table.setRowHeight(r, 34)
             self.table.setItem(r, 0, QTableWidgetItem(job.title))
             self.table.setItem(r, 1, QTableWidgetItem(job.podcast_title))
-            self.table.setItem(r, 2, QTableWidgetItem(status_labels.get(job.status, job.status)))
+            ico_kind, ico_col, ico_tip = status_icons.get(job.status, ("cloud", "#8e8e93", job.status))
+            st_item = QTableWidgetItem("")
+            st_item.setIcon(make_glyph_icon(ico_kind, ico_col, 15))
+            st_item.setToolTip(ico_tip)
+            self.table.setItem(r, 2, st_item)
 
             bar = QProgressBar(self.table)
-            bar.setMaximumHeight(18)
+            bar.setMaximumHeight(16)
             bar.setTextVisible(True)
             if job.status == "finished":
                 bar.setRange(0, 100)
@@ -93,7 +101,7 @@ class DownloadsActivityDialog(QDialog):
                 pct = int(min(100, round((job.bytes_done / job.bytes_total) * 100)))
                 bar.setRange(0, 100)
                 bar.setValue(pct)
-                bar.setFormat(f"{pct}% ({_mb(job.bytes_done)} / {_mb(job.bytes_total)})")
+                bar.setFormat(f"{pct}%")
             elif job.status == "downloading":
                 bar.setRange(0, 0)
             else:
@@ -102,8 +110,11 @@ class DownloadsActivityDialog(QDialog):
             self.table.setCellWidget(r, 3, bar)
 
             if job.status in ("queued", "downloading"):
-                btn_cancel = QPushButton("Abbrechen", self.table)
+                btn_cancel = QPushButton(self.table)
+                btn_cancel.setObjectName("IconBtn")
+                btn_cancel.setIcon(make_glyph_icon("close", "#3a3a3c", 13))
+                btn_cancel.setToolTip("Abbrechen")
                 btn_cancel.clicked.connect(lambda _c=False, eid=job.episode_id: self.dl_mgr.cancel(eid))
                 self.table.setCellWidget(r, 4, btn_cancel)
             else:
-                self.table.setItem(r, 4, QTableWidgetItem("—"))
+                self.table.setItem(r, 4, QTableWidgetItem(""))

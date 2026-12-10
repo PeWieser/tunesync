@@ -55,18 +55,12 @@ class AppleDevice:
     installed_media_apps: list[tuple[str, str]] = field(default_factory=list)
 
     def battery_status_label(self) -> str:
-        """Kompakter Akkustatus nach HIG (keine Emojis, knappe Aussage)."""
+        """Kompakter Akkustatus (nur Zahl & Ladestatus)."""
         if self.battery_percent < 0:
-            return "Akku n/v"
-        if self.battery_full_charged or (self.battery_percent >= 100 and self.external_power_connected):
-            return f"{self.battery_percent}% · Geladen"
-        if self.battery_charging:
-            return f"{self.battery_percent}% · Lädt"
-        if self.external_power_connected:
-            return f"{self.battery_percent}% · Netzbetrieb"
-        if self.battery_percent <= 20:
-            return f"{self.battery_percent}% · Niedrig"
-        return f"{self.battery_percent}% · Akku"
+            return "—"
+        if self.battery_charging or self.external_power_connected:
+            return f"{self.battery_percent}%+"
+        return f"{self.battery_percent}%"
 
     def battery_badge_short(self) -> str:
         if self.battery_percent < 0:
@@ -75,10 +69,35 @@ class AppleDevice:
         return f"{self.battery_percent}%{suffix}"
 
 
+def is_running_in_flatpak() -> bool:
+    return Path("/.flatpak-info").exists() or bool(os.environ.get("FLATPAK_ID"))
+
+
+def _has_cmd(name: str) -> bool:
+    if shutil.which(name) is not None:
+        return True
+    if is_running_in_flatpak() and shutil.which("flatpak-spawn") is not None:
+        try:
+            proc = subprocess.run(
+                ["flatpak-spawn", "--host", "sh", "-c", f"command -v {name}"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            return proc.returncode == 0
+        except Exception:
+            return False
+    return False
+
+
 def _run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str, str]:
+    exec_cmd = cmd
+    if shutil.which(cmd[0]) is None and is_running_in_flatpak() and shutil.which("flatpak-spawn") is not None:
+        exec_cmd = ["flatpak-spawn", "--host", *cmd]
     try:
         proc = subprocess.run(
-            cmd,
+            exec_cmd,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -105,13 +124,13 @@ class AppleDeviceManager:
     @staticmethod
     def check_system_dependencies() -> dict[str, bool]:
         tools = {
-            "idevice_id": shutil.which("idevice_id") is not None,
-            "ideviceinfo": shutil.which("ideviceinfo") is not None,
-            "idevicepair": shutil.which("idevicepair") is not None,
-            "idevicebackup2": shutil.which("idevicebackup2") is not None,
-            "ifuse": shutil.which("ifuse") is not None,
-            "fusermount": (shutil.which("fusermount") or shutil.which("fusermount3")) is not None,
-            "rsync": shutil.which("rsync") is not None,
+            "idevice_id": _has_cmd("idevice_id"),
+            "ideviceinfo": _has_cmd("ideviceinfo"),
+            "idevicepair": _has_cmd("idevicepair"),
+            "idevicebackup2": _has_cmd("idevicebackup2"),
+            "ifuse": _has_cmd("ifuse"),
+            "fusermount": _has_cmd("fusermount") or _has_cmd("fusermount3"),
+            "rsync": _has_cmd("rsync"),
         }
         try:
             import gpod  # type: ignore  # noqa: F401
@@ -155,7 +174,7 @@ class AppleDeviceManager:
         return devices
 
     def _detect_ios_devices(self) -> list[AppleDevice]:
-        if not shutil.which("idevice_id"):
+        if not _has_cmd("idevice_id"):
             return []
         rc, out, _ = _run_cmd(["idevice_id", "-l"], timeout=5)
         if rc != 0 or not out:
@@ -238,8 +257,12 @@ class AppleDeviceManager:
             Path(f"/media/{user}"),
             Path(f"/run/media/{user}"),
             Path("/mnt"),
+            Path(f"/var/run/host/media/{user}"),
+            Path(f"/var/run/host/run/media/{user}"),
+            Path("/var/run/host/mnt"),
         ]
         found: list[AppleDevice] = []
+        seen_real: set[Path] = set()
         for r in roots:
             if not r.is_dir():
                 continue
@@ -250,6 +273,10 @@ class AppleDeviceManager:
             for mp in children:
                 ipod_ctrl = mp / "iPod_Control"
                 if ipod_ctrl.is_dir():
+                    real_mp = mp.resolve()
+                    if real_mp in seen_real:
+                        continue
+                    seen_real.add(real_mp)
                     stat = shutil.disk_usage(mp)
                     udid = f"IPOD-{mp.name.upper()}"
                     name = mp.name or "iPod Classic"
@@ -285,7 +312,7 @@ class AppleDeviceManager:
         return False, err or out or "Kopplung fehlgeschlagen. Bitte Gerät entsperren und 'Diesem Computer vertrauen' antippen."
 
     def list_ios_sharing_apps(self, udid: str) -> list[tuple[str, str]]:
-        if not shutil.which("ifuse"):
+        if not _has_cmd("ifuse"):
             return [(k, v) for k, v in KNOWN_IOS_MEDIA_APPS.items()]
         rc, out, _ = _run_cmd(["ifuse", "-u", udid, "--list-apps"], timeout=10)
         if rc != 0 or not out:
@@ -571,7 +598,10 @@ class AppleDeviceManager:
             mount_dir = Path(device.mount_point) / app_id
             mount_dir.mkdir(parents=True, exist_ok=True)
         else:
-            temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_ios_"))
+            base_tmp = (Path.home() / ".cache" / "tunesync_mnt") if is_running_in_flatpak() else None
+            if base_tmp:
+                base_tmp.mkdir(parents=True, exist_ok=True)
+            temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_ios_", dir=str(base_tmp) if base_tmp else None))
             rc, _, err = _run_cmd(["ifuse", "-u", device.udid, "--documents", app_id, str(temp_mnt)], timeout=20)
             if rc != 0:
                 shutil.rmtree(temp_mnt, ignore_errors=True)
@@ -727,7 +757,7 @@ class AppleDeviceManager:
             }
         finally:
             if temp_mnt is not None:
-                umount_bin = shutil.which("fusermount") or shutil.which("fusermount3")
+                umount_bin = "fusermount3" if _has_cmd("fusermount3") else ("fusermount" if _has_cmd("fusermount") else "")
                 if umount_bin:
                     _run_cmd([umount_bin, "-u", str(temp_mnt)], timeout=10)
                 shutil.rmtree(temp_mnt, ignore_errors=True)
@@ -996,9 +1026,12 @@ class AppleDeviceManager:
                 sample_img.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
             root_dcim = Path(device.mount_point) / "DCIM"
         else:
-            if not shutil.which("ifuse"):
-                return False, 0, "Paket 'ifuse' ist nicht installiert (sudo apt install ifuse)."
-            temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_dcim_"))
+            if not _has_cmd("ifuse"):
+                return False, 0, "Paket 'ifuse' nicht gefunden."
+            base_tmp = (Path.home() / ".cache" / "tunesync_mnt") if is_running_in_flatpak() else None
+            if base_tmp:
+                base_tmp.mkdir(parents=True, exist_ok=True)
+            temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_dcim_", dir=str(base_tmp) if base_tmp else None))
             rc, _, err = _run_cmd(["ifuse", "-u", device.udid, str(temp_mnt)], timeout=20)
             if rc != 0:
                 shutil.rmtree(temp_mnt, ignore_errors=True)
@@ -1015,10 +1048,10 @@ class AppleDeviceManager:
                     if not out_f.exists() or out_f.stat().st_size != f.stat().st_size:
                         shutil.copy2(f, out_f)
                         copied += 1
-            return True, copied, f"{copied} neue Fotos/Videos aus DCIM nach {target} importiert."
+            return True, copied, f"{copied} Fotos/Videos importiert."
         finally:
             if temp_mnt is not None:
-                umount_bin = shutil.which("fusermount") or shutil.which("fusermount3")
+                umount_bin = "fusermount3" if _has_cmd("fusermount3") else ("fusermount" if _has_cmd("fusermount") else "")
                 if umount_bin:
                     _run_cmd([umount_bin, "-u", str(temp_mnt)], timeout=10)
                 shutil.rmtree(temp_mnt, ignore_errors=True)

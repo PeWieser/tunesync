@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=TuneSync
+GenericName=Media, Podcasts & Apple Sync
+GenericName[de]=Medien, Podcasts & Apple-Sync
+Comment=Media library, podcast client, and USB sync for iPhone, iPad, and iPod
+Comment[de]=Mediathek, Podcasts und USB-Sync für iPhone, iPad und iPod
+Exec=tunesync
+Icon=io.github.tunesync.TuneSync
+Terminal=false
+StartupWMClass=TuneSync
+Categories=AudioVideo;Audio;Player;
+Keywords=Music;Podcast;iPhone;iPad;iPod;Sync;Apple;Library;

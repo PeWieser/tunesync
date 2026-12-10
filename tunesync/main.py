@@ -27,6 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("TuneSync")
     app.setOrganizationName("TuneSyncLinux")
+    app.setDesktopFileName("io.github.tunesync.TuneSync")
 
     db = Database(args.db) if args.db else Database()
     win = TuneSyncMainWindow(db=db, enable_demo_device=args.demo_device)

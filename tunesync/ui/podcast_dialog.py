@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.podcasts import PodcastEngine
+from .icons import make_glyph_icon
 
 
 class DirectorySearchWorker(QThread):
@@ -94,10 +95,13 @@ class PodcastDirectoryDialog(QDialog):
 
         search_row = QHBoxLayout()
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Podcast-Katalog durchsuchen…")
+        self.search_input.addAction(make_glyph_icon("search", "#86868b", 14), QLineEdit.ActionPosition.LeadingPosition)
+        self.search_input.setPlaceholderText("Podcast")
         self.search_input.returnPressed.connect(self._start_search)
-        self.search_btn = QPushButton("Suchen")
-        self.search_btn.setObjectName("PrimaryBtn")
+        self.search_btn = QPushButton()
+        self.search_btn.setObjectName("IconPrimaryBtn")
+        self.search_btn.setIcon(make_glyph_icon("search", "#ffffff", 15))
+        self.search_btn.setToolTip("Suchen")
         self.search_btn.clicked.connect(self._start_search)
         search_row.addWidget(self.search_input, 1)
         search_row.addWidget(self.search_btn)
@@ -118,11 +122,10 @@ class PodcastDirectoryDialog(QDialog):
         dir_layout.addWidget(self.results_table, 1)
 
         opts_row = QHBoxLayout()
-        self.auto_dl_chk = QCheckBox("Neue Folgen automatisch laden")
+        self.auto_dl_chk = QCheckBox("Auto-Download")
         self.auto_dl_chk.setChecked(True)
         opts_row.addWidget(self.auto_dl_chk)
         opts_row.addStretch()
-        opts_row.addWidget(QLabel("Behalten:"))
         self.keep_combo = QComboBox()
         self.keep_combo.addItem("Ungespielte", "unplayed")
         self.keep_combo.addItem("Letzte 3", "last_3")
@@ -133,9 +136,12 @@ class PodcastDirectoryDialog(QDialog):
         dir_layout.addLayout(opts_row)
 
         action_row = QHBoxLayout()
-        self.status_lbl = QLabel("Bereit")
-        self.sub_selected_btn = QPushButton("Abonnieren")
-        self.sub_selected_btn.setObjectName("PrimaryBtn")
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("color: #86868b; font-size: 11px;")
+        self.sub_selected_btn = QPushButton()
+        self.sub_selected_btn.setObjectName("IconPrimaryBtn")
+        self.sub_selected_btn.setIcon(make_glyph_icon("plus", "#ffffff", 15))
+        self.sub_selected_btn.setToolTip("Ausgewählten Podcast abonnieren")
         self.sub_selected_btn.clicked.connect(self._subscribe_selected)
         action_row.addWidget(self.status_lbl, 1)
         action_row.addWidget(self.sub_selected_btn)
@@ -146,22 +152,30 @@ class PodcastDirectoryDialog(QDialog):
         # --- Tab 2: Direkte RSS-Feed-URL oder OPML ---
         rss_tab = QWidget()
         rss_layout = QVBoxLayout(rss_tab)
-        rss_layout.addWidget(QLabel("<b>RSS-Feed-URL</b>"))
+        rss_layout.addWidget(QLabel("<b>RSS</b>"))
         url_row = QHBoxLayout()
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("https://beispiel.de/podcast/feed.xml")
-        self.sub_url_btn = QPushButton("Abonnieren")
-        self.sub_url_btn.setObjectName("PrimaryBtn")
+        self.url_input.setPlaceholderText("https://…/feed.xml")
+        self.sub_url_btn = QPushButton()
+        self.sub_url_btn.setObjectName("IconPrimaryBtn")
+        self.sub_url_btn.setIcon(make_glyph_icon("plus", "#ffffff", 15))
+        self.sub_url_btn.setToolTip("Feed abonnieren")
         self.sub_url_btn.clicked.connect(self._subscribe_by_url)
         url_row.addWidget(self.url_input, 1)
         url_row.addWidget(self.sub_url_btn)
         rss_layout.addLayout(url_row)
 
         rss_layout.addSpacing(18)
-        rss_layout.addWidget(QLabel("<b>OPML-Import</b>"))
-        opml_btn = QPushButton("OPML importieren…")
+        opml_row = QHBoxLayout()
+        opml_row.addWidget(QLabel("<b>OPML</b>"))
+        opml_btn = QPushButton()
+        opml_btn.setObjectName("IconBtn")
+        opml_btn.setIcon(make_glyph_icon("folder", "#3a3a3c", 15))
+        opml_btn.setToolTip("OPML-Datei importieren")
         opml_btn.clicked.connect(self._import_opml)
-        rss_layout.addWidget(opml_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        opml_row.addWidget(opml_btn)
+        opml_row.addStretch()
+        rss_layout.addLayout(opml_row)
         rss_layout.addStretch()
 
         tabs.addTab(rss_tab, "RSS / OPML")
@@ -171,7 +185,7 @@ class PodcastDirectoryDialog(QDialog):
         if not q:
             return
         self.search_btn.setEnabled(False)
-        self.status_lbl.setText(f"Durchsuche Apple Podcast Verzeichnis nach '{q}'...")
+        self.status_lbl.setText(f"{q}…")
         self._search_worker = DirectorySearchWorker(self.engine, q)
         self._search_worker.results_ready.connect(self._on_results)
         self._search_worker.error_occurred.connect(self._on_error)
@@ -188,12 +202,11 @@ class PodcastDirectoryDialog(QDialog):
             cnt_item = QTableWidgetItem(str(item["track_count"]))
             cnt_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.results_table.setItem(r, 3, cnt_item)
-        self.status_lbl.setText(f"{len(results)} Podcasts gefunden.")
+        self.status_lbl.setText(str(len(results)))
 
     def _subscribe_selected(self) -> None:
         row = self.results_table.currentRow()
         if row < 0 or row >= len(self._results):
-            QMessageBox.information(self, "Auswahl fehlt", "Bitte wähle zuerst einen Podcast in der Tabelle aus.")
             return
         feed_url = self._results[row]["feed_url"]
         self._run_subscribe(feed_url)
@@ -207,7 +220,7 @@ class PodcastDirectoryDialog(QDialog):
     def _run_subscribe(self, feed_url: str) -> None:
         self.sub_selected_btn.setEnabled(False)
         self.sub_url_btn.setEnabled(False)
-        self.status_lbl.setText("Lade Podcast-Feed und richte automatische Synchronisierung ein...")
+        self.status_lbl.setText("…")
         self._sub_worker = SubscribeWorker(
             self.engine,
             feed_url,
@@ -221,17 +234,9 @@ class PodcastDirectoryDialog(QDialog):
     def _on_subscribed(self, info: dict[str, Any]) -> None:
         self.sub_selected_btn.setEnabled(True)
         self.sub_url_btn.setEnabled(True)
-        self.status_lbl.setText(
-            f"Abonniert: '{info['title']}' ({info['total_episodes']} Folgen erkannt, {info['downloaded_now']} direkt geladen)."
-        )
+        self.status_lbl.setText(f"{info['title']} · {info['total_episodes']}")
         self.podcast_subscribed.emit(info)
-        QMessageBox.information(
-            self,
-            "Podcast abonniert",
-            f"'{info['title']}' wurde erfolgreich abonniert!\n\n"
-            f"Erkannte Episoden: {info['total_episodes']}\n"
-            f"Sofort heruntergeladen: {info['downloaded_now']}",
-        )
+        self.accept()
 
     def _import_opml(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "OPML-Datei wählen", "", "OPML Dateien (*.opml *.xml)")

@@ -1,8 +1,4 @@
-"""Hauptfenster von TuneSync Linux v1.3 nach Apple Human Interface Guidelines:
-- Klare Hierarchie, einheitliche Primärfarbe, monochrome Vektor-Icons (keine Emojis)
-- Reduzierte, präzise Beschriftungen
-- Zweistufige Seitenleiste (220–275 px) für Mediathek, Geräte und Wiedergabelisten
-"""
+"""Hauptfenster von TuneSync 2.0 (Human Interface Design, selbsterklärend, icon-first, minimaler Text)."""
 
 from __future__ import annotations
 
@@ -55,7 +51,7 @@ from .artwork import make_cover_icon, make_cover_pixmap
 from .device_panel import DeviceSummaryPanel
 from .downloads_dialog import DownloadsActivityDialog
 from .equalizer_dialog import EqualizerDialog
-from .icons import make_glyph_icon
+from .icons import make_glyph_icon, make_rating_icon
 from .mini_player import MiniPlayerWindow
 from .podcast_dialog import PodcastDirectoryDialog
 from .smart_playlist_dialog import SmartPlaylistDialog
@@ -72,7 +68,7 @@ def _fmt_duration(seconds: float) -> str:
 
 def _fmt_size(num_bytes: int) -> str:
     if not num_bytes or num_bytes <= 0:
-        return "—"
+        return ""
     mb = num_bytes / (1024 * 1024)
     return f"{mb:.1f} MB"
 
@@ -112,7 +108,7 @@ class PodcastRefreshWorker(QThread):
 
 
 class TuneSyncMainWindow(QMainWindow):
-    """Desktop-Hauptfenster nach Human Interface Guidelines."""
+    """Selbsterklärendes Desktop-Hauptfenster mit minimalem Text und klarer Symbolsprache."""
 
     def __init__(
         self,
@@ -183,12 +179,12 @@ class TuneSyncMainWindow(QMainWindow):
         mb = self.menuBar()
 
         file_menu = mb.addMenu("Ablage")
-        act_add_files = QAction("Dateien importieren…", self)
+        act_add_files = QAction("Dateien…", self)
         act_add_files.setShortcut("Ctrl+O")
         act_add_files.triggered.connect(self._import_files_dialog)
         file_menu.addAction(act_add_files)
 
-        act_add_dir = QAction("Ordner importieren…", self)
+        act_add_dir = QAction("Ordner…", self)
         act_add_dir.setShortcut("Ctrl+Shift+O")
         act_add_dir.triggered.connect(self._import_folder_dialog)
         file_menu.addAction(act_add_dir)
@@ -199,17 +195,17 @@ class TuneSyncMainWindow(QMainWindow):
         act_new_pl.triggered.connect(self._create_playlist_dialog)
         file_menu.addAction(act_new_pl)
 
-        act_new_smart_pl = QAction("Neue intelligente Liste…", self)
+        act_new_smart_pl = QAction("Intelligente Liste…", self)
         act_new_smart_pl.setShortcut("Ctrl+Alt+N")
         act_new_smart_pl.triggered.connect(lambda: self.open_smart_playlist_dialog(None))
         file_menu.addAction(act_new_smart_pl)
 
-        act_track_info = QAction("Titel-Informationen…", self)
+        act_track_info = QAction("Informationen…", self)
         act_track_info.setShortcut("Ctrl+I")
         act_track_info.triggered.connect(self.open_selected_track_info)
         file_menu.addAction(act_track_info)
 
-        act_rip_cd = QAction("Audio-CD importieren…", self)
+        act_rip_cd = QAction("Audio-CD…", self)
         act_rip_cd.triggered.connect(self.open_cd_rip_dialog)
         file_menu.addAction(act_rip_cd)
 
@@ -225,17 +221,17 @@ class TuneSyncMainWindow(QMainWindow):
         file_menu.addAction(act_quit)
 
         view_menu = mb.addMenu("Darstellung")
-        act_as_list = QAction("Als Liste", self)
+        act_as_list = QAction("Liste", self)
         act_as_list.setShortcut("Ctrl+1")
         act_as_list.triggered.connect(lambda: self._switch_active_display_style("list"))
         view_menu.addAction(act_as_list)
 
-        act_as_grid = QAction("Als Alben", self)
+        act_as_grid = QAction("Alben", self)
         act_as_grid.setShortcut("Ctrl+2")
         act_as_grid.triggered.connect(lambda: self._switch_active_display_style("grid"))
         view_menu.addAction(act_as_grid)
 
-        self.act_col_browser = QAction("Spaltenbrowser", self)
+        self.act_col_browser = QAction("Spalten", self)
         self.act_col_browser.setShortcut("Ctrl+B")
         self.act_col_browser.setCheckable(True)
         self.act_col_browser.toggled.connect(self.toggle_column_browser)
@@ -263,17 +259,17 @@ class TuneSyncMainWindow(QMainWindow):
         act_sub_dir.triggered.connect(self.open_podcast_directory)
         pod_menu.addAction(act_sub_dir)
 
-        act_refresh_all = QAction("Feeds aktualisieren", self)
+        act_refresh_all = QAction("Aktualisieren", self)
         act_refresh_all.setShortcut("Ctrl+R")
         act_refresh_all.triggered.connect(lambda: self.trigger_podcast_refresh(None))
         pod_menu.addAction(act_refresh_all)
 
         dev_menu = mb.addMenu("Geräte")
-        act_scan_dev = QAction("Geräte suchen", self)
+        act_scan_dev = QAction("Suchen", self)
         act_scan_dev.triggered.connect(lambda: self._poll_connected_devices(initial=False))
         dev_menu.addAction(act_scan_dev)
 
-        act_toggle_sim = QAction("Demo-Gerät anzeigen", self)
+        act_toggle_sim = QAction("Demo-Gerät", self)
         act_toggle_sim.setCheckable(True)
         act_toggle_sim.setChecked(self.enable_demo_device)
         act_toggle_sim.toggled.connect(self._toggle_demo_device)
@@ -290,13 +286,13 @@ class TuneSyncMainWindow(QMainWindow):
         tray_menu.addAction("Öffnen", self.exit_mini_player)
         tray_menu.addAction("MiniPlayer", self.enter_mini_player)
         tray_menu.addAction("Wiedergabe / Pause", self.player.toggle_play_pause)
-        tray_menu.addAction("Feeds aktualisieren", lambda: self.trigger_podcast_refresh(None))
+        tray_menu.addAction("Aktualisieren", lambda: self.trigger_podcast_refresh(None))
         tray_menu.addSeparator()
         tray_menu.addAction("Beenden", self._quit_completely)
         self.tray_icon.setContextMenu(tray_menu)
         self.tray_icon.show()
 
-    # ---------------- Haupt-Layout ----------------
+    # ---------------- Haupt-Layout (Icon-First) ----------------
     def _build_ui(self) -> None:
         central = QWidget(self)
         self.setCentralWidget(central)
@@ -304,61 +300,69 @@ class TuneSyncMainWindow(QMainWindow):
         main_v.setContentsMargins(0, 0, 0, 0)
         main_v.setSpacing(0)
 
-        # 1. Obere Symbolleiste (HIG Unified Toolbar)
+        # 1. Obere Symbolleiste (reine Vektor-Piktogramme + zentrales Cover/Scrubber + Suchfeld)
         top_bar = QFrame()
         top_bar.setObjectName("TopToolbar")
-        top_bar.setFixedHeight(60)
+        top_bar.setFixedHeight(58)
         tb_layout = QHBoxLayout(top_bar)
         tb_layout.setContentsMargins(14, 6, 14, 6)
-        tb_layout.setSpacing(8)
+        tb_layout.setSpacing(6)
 
         self.prev_btn = QPushButton()
         self.prev_btn.setIcon(make_glyph_icon("prev", "#1d1d1f", 15))
         self.prev_btn.setObjectName("TransportBtn")
+        self.prev_btn.setToolTip("Vorheriger Titel")
         self.prev_btn.clicked.connect(self._play_prev)
 
         self.play_btn = QPushButton()
         self.play_btn.setIcon(make_glyph_icon("play", "#ffffff", 17))
         self.play_btn.setObjectName("PlayPauseBtn")
+        self.play_btn.setToolTip("Wiedergabe / Pause")
         self.play_btn.clicked.connect(self.player.toggle_play_pause)
 
         self.next_btn = QPushButton()
         self.next_btn.setIcon(make_glyph_icon("next", "#1d1d1f", 15))
         self.next_btn.setObjectName("TransportBtn")
+        self.next_btn.setToolTip("Nächster Titel")
         self.next_btn.clicked.connect(self._play_next)
 
         tb_layout.addWidget(self.prev_btn)
         tb_layout.addWidget(self.play_btn)
         tb_layout.addWidget(self.next_btn)
 
-        self.skip_back_btn = QPushButton("-15s")
-        self.skip_back_btn.setObjectName("SkipBtn")
+        self.skip_back_btn = QPushButton()
+        self.skip_back_btn.setObjectName("TransportBtn")
+        self.skip_back_btn.setIcon(make_glyph_icon("skip_back", "#3a3a3c", 16))
         self.skip_back_btn.setToolTip("15 s zurück")
         self.skip_back_btn.clicked.connect(lambda: self.player.skip_relative(-15.0))
 
-        self.skip_fwd_btn = QPushButton("+30s")
-        self.skip_fwd_btn.setObjectName("SkipBtn")
+        self.skip_fwd_btn = QPushButton()
+        self.skip_fwd_btn.setObjectName("TransportBtn")
+        self.skip_fwd_btn.setIcon(make_glyph_icon("skip_fwd", "#3a3a3c", 16))
         self.skip_fwd_btn.setToolTip("30 s vor")
         self.skip_fwd_btn.clicked.connect(lambda: self.player.skip_relative(30.0))
 
         self.speed_btn = QPushButton("1×")
         self.speed_btn.setObjectName("SkipBtn")
-        self.speed_btn.setToolTip("Tempo")
+        self.speed_btn.setToolTip("Wiedergabetempo")
         self.speed_btn.clicked.connect(self._on_cycle_speed)
 
         tb_layout.addWidget(self.skip_back_btn)
         tb_layout.addWidget(self.skip_fwd_btn)
         tb_layout.addWidget(self.speed_btn)
+        tb_layout.addSpacing(4)
 
         vol_lbl = QLabel()
-        vol_lbl.setPixmap(make_glyph_icon("volume", "#6e6e73", 16).pixmap(16, 16))
+        vol_lbl.setPixmap(make_glyph_icon("volume", "#6e6e73", 15).pixmap(15, 15))
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 100)
         self.vol_slider.setValue(75)
-        self.vol_slider.setFixedWidth(68)
+        self.vol_slider.setFixedWidth(64)
+        self.vol_slider.setToolTip("Lautstärke")
         self.vol_slider.valueChanged.connect(self.player.set_volume)
         tb_layout.addWidget(vol_lbl)
         tb_layout.addWidget(self.vol_slider)
+        tb_layout.addSpacing(8)
 
         # Zentrales Wiedergabefeld
         lcd = QFrame()
@@ -368,13 +372,13 @@ class TuneSyncMainWindow(QMainWindow):
         lcd_h.setSpacing(10)
 
         self.lcd_cover_lbl = QLabel()
-        self.lcd_cover_lbl.setFixedSize(40, 40)
-        self.lcd_cover_lbl.setPixmap(make_cover_pixmap("TS", "", "", size=40, radius=6))
+        self.lcd_cover_lbl.setFixedSize(38, 38)
+        self.lcd_cover_lbl.setPixmap(make_cover_pixmap("TS", "", "", size=38, radius=6))
         lcd_h.addWidget(self.lcd_cover_lbl)
 
         lcd_v = QVBoxLayout()
         lcd_v.setSpacing(1)
-        self.lcd_title = QLabel("Keine Wiedergabe")
+        self.lcd_title = QLabel("—")
         self.lcd_title.setObjectName("LcdTitle")
         self.lcd_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lcd_sub = QLabel("")
@@ -398,34 +402,46 @@ class TuneSyncMainWindow(QMainWindow):
         lcd_v.addLayout(scrub_row)
         lcd_h.addLayout(lcd_v, 1)
         tb_layout.addWidget(lcd, 1)
+        tb_layout.addSpacing(8)
 
-        self.eq_btn = QPushButton("EQ")
-        self.eq_btn.setIcon(make_glyph_icon("sliders", "#3a3a3c", 14))
+        # Reine Icon-Werkzeuge rechts (EQ, MiniPlayer, Downloads)
+        self.eq_btn = QPushButton()
+        self.eq_btn.setObjectName("IconBtn")
+        self.eq_btn.setIcon(make_glyph_icon("sliders", "#3a3a3c", 16))
+        self.eq_btn.setIconSize(QSize(16, 16))
         self.eq_btn.setToolTip("Equalizer (Strg+Alt+E)")
         self.eq_btn.clicked.connect(self.open_equalizer_dialog)
         tb_layout.addWidget(self.eq_btn)
 
-        self.mini_btn = QPushButton("MiniPlayer")
+        self.mini_btn = QPushButton()
+        self.mini_btn.setObjectName("IconBtn")
+        self.mini_btn.setIcon(make_glyph_icon("mini_player", "#3a3a3c", 16))
+        self.mini_btn.setIconSize(QSize(16, 16))
         self.mini_btn.setToolTip("MiniPlayer (Strg+Umschalt+M)")
         self.mini_btn.clicked.connect(self.enter_mini_player)
         tb_layout.addWidget(self.mini_btn)
 
-        self.dl_activity_btn = QPushButton("Downloads")
-        self.dl_activity_btn.setIcon(make_glyph_icon("download", "#3a3a3c", 14))
+        self.dl_activity_btn = QPushButton()
+        self.dl_activity_btn.setObjectName("IconBtn")
+        self.dl_activity_btn.setIcon(make_glyph_icon("download", "#3a3a3c", 16))
+        self.dl_activity_btn.setIconSize(QSize(16, 16))
         self.dl_activity_btn.setToolTip("Downloads (Strg+J)")
         self.dl_activity_btn.clicked.connect(self.open_downloads_dialog)
         tb_layout.addWidget(self.dl_activity_btn)
 
         self.search_box = QLineEdit()
         self.search_box.setObjectName("SearchBox")
-        self.search_box.setPlaceholderText("Suchen")
-        self.search_box.setFixedWidth(175)
+        self.search_box.addAction(make_glyph_icon("search", "#86868b", 14), QLineEdit.ActionPosition.LeadingPosition)
+        self.search_box.setClearButtonEnabled(True)
+        self.search_box.setPlaceholderText("")
+        self.search_box.setToolTip("Suchen")
+        self.search_box.setFixedWidth(165)
         self.search_box.textChanged.connect(self._on_search_changed)
         tb_layout.addWidget(self.search_box)
 
         main_v.addWidget(top_bar)
 
-        # 2. Mittlerer Splitter: HIG Source-List Sidebar + Inhalt
+        # 2. Mittlerer Splitter: Source-List Sidebar + Inhalt
         body_splitter = QSplitter(Qt.Orientation.Horizontal)
         body_splitter.setHandleWidth(1)
 
@@ -438,29 +454,30 @@ class TuneSyncMainWindow(QMainWindow):
         self.sidebar.setObjectName("SourceSidebar")
         self.sidebar.setHeaderHidden(True)
         self.sidebar.setRootIsDecorated(False)
-        self.sidebar.setIndentation(10)
+        self.sidebar.setIndentation(8)
         self.sidebar.setIconSize(QSize(16, 16))
         self.sidebar.itemClicked.connect(self._on_sidebar_clicked)
         left_v.addWidget(self.sidebar, 1)
 
+        # Ein einziger "+"-Button mit Kontextmenü unten links (wie Apple Music / Finder)
         sidebar_footer = QFrame()
         sidebar_footer.setObjectName("SidebarFooter")
         sf_layout = QHBoxLayout(sidebar_footer)
-        sf_layout.setContentsMargins(8, 6, 8, 6)
+        sf_layout.setContentsMargins(10, 6, 10, 6)
         sf_layout.setSpacing(6)
-        btn_new_pl = QPushButton("+ Liste")
-        btn_new_pl.clicked.connect(self._create_playlist_dialog)
-        btn_new_smart = QPushButton("+ Smart")
-        btn_new_smart.clicked.connect(lambda: self.open_smart_playlist_dialog(None))
-        btn_new_pod = QPushButton("+ Podcast")
-        btn_new_pod.clicked.connect(self.open_podcast_directory)
-        sf_layout.addWidget(btn_new_pl)
-        sf_layout.addWidget(btn_new_smart)
-        sf_layout.addWidget(btn_new_pod)
+
+        self.add_source_btn = QPushButton()
+        self.add_source_btn.setObjectName("TransportBtn")
+        self.add_source_btn.setIcon(make_glyph_icon("plus", "#3a3a3c", 16))
+        self.add_source_btn.setIconSize(QSize(16, 16))
+        self.add_source_btn.setToolTip("Neu…")
+        self.add_source_btn.clicked.connect(self._show_sidebar_add_menu)
+        sf_layout.addWidget(self.add_source_btn)
+        sf_layout.addStretch()
         left_v.addWidget(sidebar_footer)
 
-        left_container.setMinimumWidth(215)
-        left_container.setMaximumWidth(270)
+        left_container.setMinimumWidth(195)
+        left_container.setMaximumWidth(250)
         body_splitter.addWidget(left_container)
 
         self.stack = QStackedWidget()
@@ -480,15 +497,15 @@ class TuneSyncMainWindow(QMainWindow):
         # 3. Dezente Statusleiste
         bottom_bar = QFrame()
         bottom_bar.setObjectName("BottomStatusBar")
-        bottom_bar.setFixedHeight(28)
+        bottom_bar.setFixedHeight(26)
         bb_layout = QHBoxLayout(bottom_bar)
         bb_layout.setContentsMargins(16, 0, 16, 0)
         self.status_lbl = QLabel("")
         self.status_lbl.setStyleSheet("color: #86868b; font-size: 11px;")
 
         self.bg_dl_bar = QProgressBar()
-        self.bg_dl_bar.setFixedWidth(150)
-        self.bg_dl_bar.setMaximumHeight(6)
+        self.bg_dl_bar.setFixedWidth(140)
+        self.bg_dl_bar.setMaximumHeight(5)
         self.bg_dl_bar.setRange(0, 100)
         self.bg_dl_bar.setTextVisible(False)
         self.bg_dl_bar.setVisible(False)
@@ -502,7 +519,18 @@ class TuneSyncMainWindow(QMainWindow):
         bb_layout.addWidget(self.summary_stats_lbl)
         main_v.addWidget(bottom_bar)
 
-    # ---------------- Musik- & Medien-Seite ----------------
+    def _show_sidebar_add_menu(self) -> None:
+        menu = QMenu(self)
+        a_pl = menu.addAction(make_glyph_icon("playlist", "#3a3a3c", 15), "Neue Liste…")
+        a_pl.triggered.connect(self._create_playlist_dialog)
+        a_sm = menu.addAction(make_glyph_icon("smart_playlist", "#3a3a3c", 15), "Intelligente Liste…")
+        a_sm.triggered.connect(lambda: self.open_smart_playlist_dialog(None))
+        menu.addSeparator()
+        a_pod = menu.addAction(make_glyph_icon("podcast", "#3a3a3c", 15), "Podcast abonnieren…")
+        a_pod.triggered.connect(self.open_podcast_directory)
+        menu.exec(self.add_source_btn.mapToGlobal(self.add_source_btn.rect().topLeft()))
+
+    # ---------------- Musik- & Medien-Seite (Icon-First) ----------------
     def _create_music_page(self) -> QWidget:
         page = QWidget()
         v = QVBoxLayout(page)
@@ -513,38 +541,54 @@ class TuneSyncMainWindow(QMainWindow):
         header.setObjectName("HeaderBar")
         hl = QHBoxLayout(header)
         hl.setContentsMargins(18, 10, 18, 10)
-        hl.setSpacing(8)
+        hl.setSpacing(6)
+
+        self.clear_album_btn = QPushButton()
+        self.clear_album_btn.setObjectName("IconBtn")
+        self.clear_album_btn.setIcon(make_glyph_icon("back", "#3a3a3c", 15))
+        self.clear_album_btn.setToolTip("Zurück zu Alben")
+        self.clear_album_btn.setVisible(False)
+        self.clear_album_btn.clicked.connect(self._clear_album_filter)
+        hl.addWidget(self.clear_album_btn)
 
         self.media_header_lbl = QLabel("Musik")
         self.media_header_lbl.setStyleSheet("font-size: 18px; font-weight: 700; color: #1d1d1f;")
         hl.addWidget(self.media_header_lbl)
 
-        self.clear_album_btn = QPushButton("Zurück")
-        self.clear_album_btn.setVisible(False)
-        self.clear_album_btn.clicked.connect(self._clear_album_filter)
-        hl.addWidget(self.clear_album_btn)
-
-        self.edit_smart_pl_btn = QPushButton("Regeln…")
+        self.edit_smart_pl_btn = QPushButton()
+        self.edit_smart_pl_btn.setObjectName("IconBtn")
+        self.edit_smart_pl_btn.setIcon(make_glyph_icon("sliders", "#3a3a3c", 15))
+        self.edit_smart_pl_btn.setToolTip("Regeln bearbeiten")
         self.edit_smart_pl_btn.setVisible(False)
         self.edit_smart_pl_btn.clicked.connect(lambda: self.open_smart_playlist_dialog(self._current_playlist_id))
         hl.addWidget(self.edit_smart_pl_btn)
 
         hl.addStretch()
 
-        self.btn_col_browser = QPushButton("Spalten")
+        # Reine Icon-Darstellungsschalter: Spalten | Liste | Alben
+        self.btn_col_browser = QPushButton()
         self.btn_col_browser.setObjectName("SegBtn")
+        self.btn_col_browser.setIcon(make_glyph_icon("columns", "#3a3a3c", 16))
+        self.btn_col_browser.setIconSize(QSize(16, 16))
         self.btn_col_browser.setCheckable(True)
+        self.btn_col_browser.setToolTip("Spaltenbrowser (Strg+B)")
         self.btn_col_browser.toggled.connect(self.toggle_column_browser)
         hl.addWidget(self.btn_col_browser)
 
-        self.btn_music_list = QPushButton("Liste")
+        self.btn_music_list = QPushButton()
         self.btn_music_list.setObjectName("SegBtn")
+        self.btn_music_list.setIcon(make_glyph_icon("list_view", "#3a3a3c", 16))
+        self.btn_music_list.setIconSize(QSize(16, 16))
         self.btn_music_list.setCheckable(True)
         self.btn_music_list.setChecked(True)
+        self.btn_music_list.setToolTip("Als Liste (Strg+1)")
 
-        self.btn_music_grid = QPushButton("Alben")
+        self.btn_music_grid = QPushButton()
         self.btn_music_grid.setObjectName("SegBtn")
+        self.btn_music_grid.setIcon(make_glyph_icon("grid_view", "#3a3a3c", 16))
+        self.btn_music_grid.setIconSize(QSize(16, 16))
         self.btn_music_grid.setCheckable(True)
+        self.btn_music_grid.setToolTip("Als Alben (Strg+2)")
 
         grp = QButtonGroup(self)
         grp.setExclusive(True)
@@ -555,28 +599,41 @@ class TuneSyncMainWindow(QMainWindow):
 
         hl.addWidget(self.btn_music_list)
         hl.addWidget(self.btn_music_grid)
-        hl.addSpacing(6)
+        hl.addSpacing(8)
 
-        btn_cd_rip = QPushButton("CD-Import")
-        btn_cd_rip.setIcon(make_glyph_icon("disc", "#3a3a3c", 14))
+        # Reine Icon-Aktionsbuttons: CD | Ordner | Dateien hinzufügen (+)
+        btn_cd_rip = QPushButton()
+        btn_cd_rip.setObjectName("IconBtn")
+        btn_cd_rip.setIcon(make_glyph_icon("disc", "#3a3a3c", 16))
+        btn_cd_rip.setIconSize(QSize(16, 16))
+        btn_cd_rip.setToolTip("Audio-CD importieren")
         btn_cd_rip.clicked.connect(self.open_cd_rip_dialog)
         hl.addWidget(btn_cd_rip)
 
-        btn_add_folder = QPushButton("Ordner…")
+        btn_add_folder = QPushButton()
+        btn_add_folder.setObjectName("IconBtn")
+        btn_add_folder.setIcon(make_glyph_icon("folder", "#3a3a3c", 16))
+        btn_add_folder.setIconSize(QSize(16, 16))
+        btn_add_folder.setToolTip("Ordner importieren (Strg+Umschalt+O)")
         btn_add_folder.clicked.connect(self._import_folder_dialog)
-        btn_add_files = QPushButton("Importieren")
-        btn_add_files.setObjectName("PrimaryBtn")
+
+        btn_add_files = QPushButton()
+        btn_add_files.setObjectName("IconPrimaryBtn")
+        btn_add_files.setIcon(make_glyph_icon("plus", "#ffffff", 16))
+        btn_add_files.setIconSize(QSize(16, 16))
+        btn_add_files.setToolTip("Dateien importieren (Strg+O)")
         btn_add_files.clicked.connect(self._import_files_dialog)
+
         hl.addWidget(btn_add_folder)
         hl.addWidget(btn_add_files)
         v.addWidget(header)
 
-        # 3-Spalten-Browser
+        # 3-Spalten-Browser (selbsterklärend durch den Inhalt selbst, ohne zusätzliche Überschriften)
         self.column_browser_frame = QFrame(page)
         self.column_browser_frame.setObjectName("ColumnBrowser")
-        self.column_browser_frame.setFixedHeight(170)
+        self.column_browser_frame.setFixedHeight(156)
         cb_lay = QHBoxLayout(self.column_browser_frame)
-        cb_lay.setContentsMargins(14, 8, 14, 8)
+        cb_lay.setContentsMargins(16, 8, 16, 8)
         cb_lay.setSpacing(10)
 
         self.col_genres_list = QListWidget(self.column_browser_frame)
@@ -586,19 +643,9 @@ class TuneSyncMainWindow(QMainWindow):
         self.col_artists_list.currentRowChanged.connect(self._on_col_artist_changed)
         self.col_albums_list.currentRowChanged.connect(self._on_col_album_changed)
 
-        for title_txt, lw in (
-            ("GENRES", self.col_genres_list),
-            ("KÜNSTLER", self.col_artists_list),
-            ("ALBEN", self.col_albums_list),
-        ):
-            col_box = QVBoxLayout()
-            col_box.setSpacing(3)
-            lbl = QLabel(title_txt, self.column_browser_frame)
-            lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #86868b; padding-left: 4px;")
-            lbl.setMinimumHeight(16)
-            col_box.addWidget(lbl)
-            col_box.addWidget(lw, 1)
-            cb_lay.addLayout(col_box, 1)
+        cb_lay.addWidget(self.col_genres_list, 1)
+        cb_lay.addWidget(self.col_artists_list, 1)
+        cb_lay.addWidget(self.col_albums_list, 1)
 
         self.column_browser_frame.setVisible(False)
         v.addWidget(self.column_browser_frame)
@@ -607,10 +654,11 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.tracks_table = QTableWidget(0, 8)
         self.tracks_table.setHorizontalHeaderLabels(
-            ["", "Titel", "Dauer", "Künstler", "Album", "Genre", "Gespielt", "Wertung"]
+            ["", "Titel", "Zeit", "Künstler", "Album", "Genre", "#", ""]
         )
         self.tracks_table.setAlternatingRowColors(False)
         self.tracks_table.setShowGrid(False)
+        self.tracks_table.setIconSize(QSize(56, 12))
         self.tracks_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tracks_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tracks_table.verticalHeader().setVisible(False)
@@ -645,7 +693,7 @@ class TuneSyncMainWindow(QMainWindow):
         v.addWidget(self.music_view_stack, 1)
         return page
 
-    # ---------------- Podcast-Seite ----------------
+    # ---------------- Podcast-Seite (Icon-First) ----------------
     def _create_podcast_page(self) -> QWidget:
         page = QWidget()
         v = QVBoxLayout(page)
@@ -656,21 +704,37 @@ class TuneSyncMainWindow(QMainWindow):
         header.setObjectName("HeaderBar")
         hl = QHBoxLayout(header)
         hl.setContentsMargins(18, 10, 18, 10)
-        hl.setSpacing(8)
+        hl.setSpacing(6)
 
         self.pod_header_lbl = QLabel("Podcasts")
         self.pod_header_lbl.setStyleSheet("font-size: 18px; font-weight: 700; color: #1d1d1f;")
         hl.addWidget(self.pod_header_lbl)
         hl.addStretch()
 
-        self.btn_pod_list = QPushButton("Folgen")
+        self.only_unplayed_chk = QPushButton()
+        self.only_unplayed_chk.setObjectName("SegBtn")
+        self.only_unplayed_chk.setIcon(make_glyph_icon("dot_unread", "#007aff", 14))
+        self.only_unplayed_chk.setIconSize(QSize(14, 14))
+        self.only_unplayed_chk.setCheckable(True)
+        self.only_unplayed_chk.setToolTip("Nur ungespielte Folgen")
+        self.only_unplayed_chk.toggled.connect(lambda _: self.reload_podcast_view())
+        hl.addWidget(self.only_unplayed_chk)
+        hl.addSpacing(4)
+
+        self.btn_pod_list = QPushButton()
         self.btn_pod_list.setObjectName("SegBtn")
+        self.btn_pod_list.setIcon(make_glyph_icon("list_view", "#3a3a3c", 16))
+        self.btn_pod_list.setIconSize(QSize(16, 16))
         self.btn_pod_list.setCheckable(True)
         self.btn_pod_list.setChecked(True)
+        self.btn_pod_list.setToolTip("Folgenliste")
 
-        self.btn_pod_grid = QPushButton("Sendungen")
+        self.btn_pod_grid = QPushButton()
         self.btn_pod_grid.setObjectName("SegBtn")
+        self.btn_pod_grid.setIcon(make_glyph_icon("grid_view", "#3a3a3c", 16))
+        self.btn_pod_grid.setIconSize(QSize(16, 16))
         self.btn_pod_grid.setCheckable(True)
+        self.btn_pod_grid.setToolTip("Sendungen")
 
         pgrp = QButtonGroup(self)
         pgrp.setExclusive(True)
@@ -682,16 +746,19 @@ class TuneSyncMainWindow(QMainWindow):
         hl.addWidget(self.btn_pod_grid)
         hl.addSpacing(6)
 
-        self.only_unplayed_chk = QCheckBox("Ungespielt")
-        self.only_unplayed_chk.toggled.connect(lambda _: self.reload_podcast_view())
-        hl.addWidget(self.only_unplayed_chk)
-
-        btn_refresh = QPushButton("Aktualisieren")
+        btn_refresh = QPushButton()
+        btn_refresh.setObjectName("IconBtn")
+        btn_refresh.setIcon(make_glyph_icon("refresh", "#3a3a3c", 16))
+        btn_refresh.setIconSize(QSize(16, 16))
+        btn_refresh.setToolTip("Feeds aktualisieren (Strg+R)")
         btn_refresh.clicked.connect(lambda: self.trigger_podcast_refresh(self._current_podcast_id))
         hl.addWidget(btn_refresh)
 
-        btn_catalog = QPushButton("Abonnieren")
-        btn_catalog.setObjectName("PrimaryBtn")
+        btn_catalog = QPushButton()
+        btn_catalog.setObjectName("IconPrimaryBtn")
+        btn_catalog.setIcon(make_glyph_icon("plus", "#ffffff", 16))
+        btn_catalog.setIconSize(QSize(16, 16))
+        btn_catalog.setToolTip("Podcast abonnieren (Strg+U)")
         btn_catalog.clicked.connect(self.open_podcast_directory)
         hl.addWidget(btn_catalog)
         v.addWidget(header)
@@ -704,15 +771,22 @@ class TuneSyncMainWindow(QMainWindow):
         self.pod_auto_dl_chk = QCheckBox("Auto-Download")
         self.pod_delete_played_chk = QCheckBox("Gespielte löschen")
         self.pod_keep_combo = QComboBox()
-        self.pod_keep_combo.addItem("Ungespielte behalten", "unplayed")
+        self.pod_keep_combo.addItem("Ungespielte", "unplayed")
         self.pod_keep_combo.addItem("Letzte 3", "last_3")
         self.pod_keep_combo.addItem("Letzte 5", "last_5")
         self.pod_keep_combo.addItem("Letzte 10", "last_10")
-        self.pod_keep_combo.addItem("Alle behalten", "all")
+        self.pod_keep_combo.addItem("Alle", "all")
 
-        btn_save_pod_cfg = QPushButton("Sichern")
+        btn_save_pod_cfg = QPushButton()
+        btn_save_pod_cfg.setObjectName("IconBtn")
+        btn_save_pod_cfg.setIcon(make_glyph_icon("check_circle", "#3a3a3c", 15))
+        btn_save_pod_cfg.setToolTip("Regeln sichern")
         btn_save_pod_cfg.clicked.connect(self._save_selected_podcast_rules)
-        btn_unsub = QPushButton("Deabonnieren")
+
+        btn_unsub = QPushButton()
+        btn_unsub.setObjectName("IconBtn")
+        btn_unsub.setIcon(make_glyph_icon("trash", "#3a3a3c", 15))
+        btn_unsub.setToolTip("Deabonnieren")
         btn_unsub.clicked.connect(self._unsubscribe_current_podcast)
 
         ps_layout.addWidget(self.pod_auto_dl_chk)
@@ -729,10 +803,11 @@ class TuneSyncMainWindow(QMainWindow):
         v_split = QSplitter(Qt.Orientation.Vertical)
         self.episodes_table = QTableWidget(0, 6)
         self.episodes_table.setHorizontalHeaderLabels(
-            ["", "Folge", "Sendung", "Datum", "Dauer", "Status"]
+            ["", "Folge", "Sendung", "Datum", "Zeit", ""]
         )
         self.episodes_table.setAlternatingRowColors(False)
         self.episodes_table.setShowGrid(False)
+        self.episodes_table.setIconSize(QSize(15, 15))
         self.episodes_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.episodes_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.episodes_table.verticalHeader().setVisible(False)
@@ -755,12 +830,23 @@ class TuneSyncMainWindow(QMainWindow):
         nf_layout = QVBoxLayout(notes_frame)
         nf_layout.setContentsMargins(18, 10, 18, 10)
         top_ep_bar = QHBoxLayout()
-        self.ep_detail_title = QLabel("<b>Shownotes</b>")
-        self.btn_dl_ep = QPushButton("Laden")
-        self.btn_dl_ep.setIcon(make_glyph_icon("download", "#3a3a3c", 14))
+        self.ep_detail_title = QLabel("")
+        self.ep_detail_title.setStyleSheet("font-weight: 600; color: #1d1d1f;")
+
+        self.btn_dl_ep = QPushButton()
+        self.btn_dl_ep.setObjectName("IconBtn")
+        self.btn_dl_ep.setIcon(make_glyph_icon("download", "#3a3a3c", 15))
+        self.btn_dl_ep.setIconSize(QSize(15, 15))
+        self.btn_dl_ep.setToolTip("Folge herunterladen")
         self.btn_dl_ep.clicked.connect(self._download_selected_episode)
-        self.btn_toggle_played = QPushButton("Als gespielt markieren")
+
+        self.btn_toggle_played = QPushButton()
+        self.btn_toggle_played.setObjectName("IconBtn")
+        self.btn_toggle_played.setIcon(make_glyph_icon("check_circle", "#3a3a3c", 15))
+        self.btn_toggle_played.setIconSize(QSize(15, 15))
+        self.btn_toggle_played.setToolTip("Gespielt / Ungespielt")
         self.btn_toggle_played.clicked.connect(self._toggle_selected_episode_played)
+
         top_ep_bar.addWidget(self.ep_detail_title, 1)
         top_ep_bar.addWidget(self.btn_dl_ep)
         top_ep_bar.addWidget(self.btn_toggle_played)
@@ -773,7 +859,7 @@ class TuneSyncMainWindow(QMainWindow):
         )
         nf_layout.addWidget(self.shownotes_browser, 1)
         v_split.addWidget(notes_frame)
-        v_split.setSizes([460, 180])
+        v_split.setSizes([470, 170])
         self.podcast_view_stack.addWidget(v_split)
 
         self.podcast_grid = QListWidget()
@@ -790,7 +876,7 @@ class TuneSyncMainWindow(QMainWindow):
         v.addWidget(self.podcast_view_stack, 1)
         return page
 
-    # ---------------- HIG Seitenleiste (2 Ebenen, monochrome Icons, keine Emojis) ----------------
+    # ---------------- Schlanke Seitenleiste (ohne leere Platzhalter-Sektionen) ----------------
     def reload_sidebar(self) -> None:
         self.sidebar.clear()
 
@@ -813,25 +899,22 @@ class TuneSyncMainWindow(QMainWindow):
             for p in pods:
                 unp = int(p.get("unplayed_count") or 0)
                 title = p["title"]
-                if len(title) > 19:
-                    title = title[:18] + "…"
-                suffix = f"  ({unp})" if unp > 0 else ""
+                if len(title) > 18:
+                    title = title[:17] + "…"
+                suffix = f"  {unp}" if unp > 0 else ""
                 it = QTreeWidgetItem(pod_root, [f"{title}{suffix}"])
                 it.setIcon(0, make_glyph_icon("podcast", "#636366", 15))
                 it.setData(0, Qt.ItemDataRole.UserRole, ("podcast_sub", int(p["id"])))
 
-        dev_root = QTreeWidgetItem(self.sidebar, ["GERÄTE"])
-        dev_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        if not self._devices_by_udid:
-            empty_dev = QTreeWidgetItem(dev_root, ["Kein Gerät"])
-            empty_dev.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        else:
+        if self._devices_by_udid:
+            dev_root = QTreeWidgetItem(self.sidebar, ["GERÄTE"])
+            dev_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
             for udid, dev in self._devices_by_udid.items():
                 glyph = "iphone" if dev.device_class == "ios_modern" else "ipod"
                 batt_short = dev.battery_badge_short()
                 short_name = dev.name.replace(" (Simulations-Vorschau)", "").replace(" (Vorschau)", "")
-                if len(short_name) > 15:
-                    short_name = short_name[:14] + "…"
+                if len(short_name) > 14:
+                    short_name = short_name[:13] + "…"
                 batt_suffix = f"  {batt_short}" if batt_short else ""
                 it = QTreeWidgetItem(dev_root, [f"{short_name}{batt_suffix}"])
                 it.setIcon(0, make_glyph_icon(glyph, "#515154", 16))
@@ -839,13 +922,14 @@ class TuneSyncMainWindow(QMainWindow):
                 it.setData(0, Qt.ItemDataRole.UserRole, ("device", udid))
 
         pls = self.db.list_playlists()
-        pl_root = QTreeWidgetItem(self.sidebar, ["LISTEN"])
-        pl_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        for pl in pls:
-            glyph = "smart_playlist" if pl.get("is_smart") else "playlist"
-            it = QTreeWidgetItem(pl_root, [f"{pl['name']}  ({pl['track_count']})"])
-            it.setIcon(0, make_glyph_icon(glyph, "#515154", 16))
-            it.setData(0, Qt.ItemDataRole.UserRole, ("playlist", int(pl["id"])))
+        if pls:
+            pl_root = QTreeWidgetItem(self.sidebar, ["LISTEN"])
+            pl_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            for pl in pls:
+                glyph = "smart_playlist" if pl.get("is_smart") else "playlist"
+                it = QTreeWidgetItem(pl_root, [f"{pl['name']}  {pl['track_count']}"])
+                it.setIcon(0, make_glyph_icon(glyph, "#515154", 16))
+                it.setData(0, Qt.ItemDataRole.UserRole, ("playlist", int(pl["id"])))
 
         self.sidebar.expandAll()
 
@@ -957,7 +1041,7 @@ class TuneSyncMainWindow(QMainWindow):
         try:
             genres = sorted({(t.get("genre") or "").strip() for t in base_tracks if (t.get("genre") or "").strip()})
             self.col_genres_list.clear()
-            all_g_item = QListWidgetItem(f"Alle ({len(genres)})")
+            all_g_item = QListWidgetItem(f"Genres ({len(genres)})")
             all_g_item.setData(Qt.ItemDataRole.UserRole, None)
             self.col_genres_list.addItem(all_g_item)
             sel_g_row = 0
@@ -976,7 +1060,7 @@ class TuneSyncMainWindow(QMainWindow):
             ]
             artists = sorted({(t.get("artist") or "").strip() for t in after_genre if (t.get("artist") or "").strip()})
             self.col_artists_list.clear()
-            all_ar_item = QListWidgetItem(f"Alle ({len(artists)})")
+            all_ar_item = QListWidgetItem(f"Künstler ({len(artists)})")
             all_ar_item.setData(Qt.ItemDataRole.UserRole, None)
             self.col_artists_list.addItem(all_ar_item)
             sel_ar_row = 0
@@ -995,7 +1079,7 @@ class TuneSyncMainWindow(QMainWindow):
             ]
             albums = sorted({(t.get("album") or "").strip() for t in after_artist if (t.get("album") or "").strip()})
             self.col_albums_list.clear()
-            all_al_item = QListWidgetItem(f"Alle ({len(albums)})")
+            all_al_item = QListWidgetItem(f"Alben ({len(albums)})")
             all_al_item.setData(Qt.ItemDataRole.UserRole, None)
             self.col_albums_list.addItem(all_al_item)
             sel_al_row = 0
@@ -1048,8 +1132,8 @@ class TuneSyncMainWindow(QMainWindow):
         albums = self.db.list_albums(media_kind=kind, search=self.search_box.text())
         self.album_grid.clear()
         for alb in albums:
-            album_title = alb["album"] or "Unbekanntes Album"
-            artist = alb["artist"] or "Unbekannter Künstler"
+            album_title = alb["album"] or "Album"
+            artist = alb["artist"] or ""
             cnt = int(alb.get("track_count") or 0)
             icon = make_cover_icon(
                 album_title,
@@ -1058,13 +1142,13 @@ class TuneSyncMainWindow(QMainWindow):
                 size=152,
                 badge_text=str(cnt) if cnt > 1 else "",
             )
-            label = f"{album_title}\n{artist}"
+            label = f"{album_title}\n{artist}" if artist else album_title
             it = QListWidgetItem(icon, label)
             it.setData(Qt.ItemDataRole.UserRole, (album_title, artist))
-            it.setToolTip(f"{album_title} · {artist} ({cnt} Titel)")
+            it.setToolTip(f"{album_title} · {artist}")
             self.album_grid.addItem(it)
 
-        self.summary_stats_lbl.setText(f"{len(albums)} Alben")
+        self.summary_stats_lbl.setText(f"{len(albums)}" if albums else "")
 
     def _on_album_grid_double_clicked(self, item: QListWidgetItem) -> None:
         data = item.data(Qt.ItemDataRole.UserRole)
@@ -1072,7 +1156,7 @@ class TuneSyncMainWindow(QMainWindow):
             return
         album_title, artist = data
         self._album_filter = (album_title, artist)
-        self.media_header_lbl.setText(f"{album_title} · {artist}")
+        self.media_header_lbl.setText(album_title)
         self.clear_album_btn.setVisible(True)
         self.set_music_display_style("list")
 
@@ -1098,11 +1182,10 @@ class TuneSyncMainWindow(QMainWindow):
         self.tracks_table.blockSignals(True)
         self.tracks_table.setRowCount(len(tracks))
         total_sec = 0.0
-        total_bytes = 0
+        rating_cache = {i: make_rating_icon(i) for i in range(6)}
 
         for r, t in enumerate(tracks):
             total_sec += float(t.get("duration_sec") or 0)
-            total_bytes += int(t.get("file_size") or 0)
 
             chk_item = QTableWidgetItem()
             chk_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
@@ -1117,19 +1200,21 @@ class TuneSyncMainWindow(QMainWindow):
             self.tracks_table.setItem(r, 3, QTableWidgetItem(t.get("artist") or ""))
             self.tracks_table.setItem(r, 4, QTableWidgetItem(t.get("album") or ""))
             self.tracks_table.setItem(r, 5, QTableWidgetItem(t.get("genre") or ""))
-            pc_it = QTableWidgetItem(str(t.get("play_count") or 0))
+
+            plays = int(t.get("play_count") or 0)
+            pc_it = QTableWidgetItem(str(plays) if plays > 0 else "")
             pc_it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.tracks_table.setItem(r, 6, pc_it)
 
-            rating_val = int(t.get("rating") or 0)
-            rate_txt = f"{rating_val} / 5" if rating_val > 0 else "—"
-            rate_it = QTableWidgetItem(rate_txt)
-            rate_it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            rating_val = max(0, min(5, int(t.get("rating") or 0)))
+            rate_it = QTableWidgetItem("")
+            if rating_val > 0:
+                rate_it.setIcon(rating_cache[rating_val])
             self.tracks_table.setItem(r, 7, rate_it)
 
         self.tracks_table.blockSignals(False)
         self.summary_stats_lbl.setText(
-            f"{len(tracks)} Titel · {_fmt_duration(total_sec)} · {_fmt_size(total_bytes)}"
+            f"{len(tracks)} · {_fmt_duration(total_sec)}" if tracks else ""
         )
 
     # ---------------- Podcast-Ansicht ----------------
@@ -1141,7 +1226,7 @@ class TuneSyncMainWindow(QMainWindow):
 
     def reload_podcast_view(self) -> None:
         if self._podcast_display_style == "grid":
-            self.pod_header_lbl.setText("Sendungen")
+            self.pod_header_lbl.setText("Podcasts")
             self.pod_settings_bar.setVisible(False)
             pods = self.db.list_podcasts()
             q = self.search_box.text().strip().lower()
@@ -1158,10 +1243,10 @@ class TuneSyncMainWindow(QMainWindow):
                     size=152,
                     badge_text=badge,
                 )
-                it = QListWidgetItem(icon, f"{p['title']}\n{p.get('author') or ''}")
+                it = QListWidgetItem(icon, p["title"])
                 it.setData(Qt.ItemDataRole.UserRole, int(p["id"]))
                 self.podcast_grid.addItem(it)
-            self.summary_stats_lbl.setText(f"{len(pods)} Sendungen")
+            self.summary_stats_lbl.setText(f"{len(pods)}" if pods else "")
             return
 
         pid = self._current_podcast_id
@@ -1190,7 +1275,11 @@ class TuneSyncMainWindow(QMainWindow):
         self._displayed_episodes = eps
         active_job_map = {j.episode_id: j for j in self.download_mgr.list_jobs()}
         self.episodes_table.setRowCount(len(eps))
+
         unread_icon = make_glyph_icon("dot_unread", "#007aff", 12)
+        ico_local = make_glyph_icon("check_circle", "#34c759", 15)
+        ico_dl = make_glyph_icon("download", "#007aff", 15)
+        ico_cloud = make_glyph_icon("cloud", "#86868b", 15)
 
         for r, ep in enumerate(eps):
             eid = int(ep["id"])
@@ -1200,26 +1289,31 @@ class TuneSyncMainWindow(QMainWindow):
             self.episodes_table.setItem(r, 0, dot_it)
             self.episodes_table.setItem(r, 1, QTableWidgetItem(ep["title"]))
             self.episodes_table.setItem(r, 2, QTableWidgetItem(ep.get("podcast_title") or ""))
-            self.episodes_table.setItem(r, 3, QTableWidgetItem((ep.get("pub_date") or "")[:16]))
+            self.episodes_table.setItem(r, 3, QTableWidgetItem((ep.get("pub_date") or "")[:10]))
             dur_it = QTableWidgetItem(_fmt_duration(float(ep.get("duration_sec") or 0)))
             dur_it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.episodes_table.setItem(r, 4, dur_it)
 
+            # Reine Symbol-Statusspalte (Lokal vs. Cloud/Stream vs. Lädt)
             job = active_job_map.get(eid)
             sz = _fmt_size(int(ep.get("file_size") or 0))
+            st_it = QTableWidgetItem("")
             if ep.get("downloaded") and ep.get("local_path"):
-                dl_txt = f"Lokal · {sz}"
-            elif job and job.status == "downloading":
+                st_it.setIcon(ico_local)
+                st_it.setToolTip(f"Lokal ({sz})" if sz else "Lokal")
+            elif job and job.status in ("downloading", "queued"):
                 pct = int(min(100, round((job.bytes_done / max(1, job.bytes_total)) * 100))) if job.bytes_total > 0 else 0
-                dl_txt = f"Lädt ({pct}%)" if job.bytes_total > 0 else "Lädt…"
-            elif job and job.status == "queued":
-                dl_txt = "Wartend"
+                st_it.setIcon(ico_dl)
+                if pct > 0:
+                    st_it.setText(f"{pct}%")
+                st_it.setToolTip("Lädt…")
             else:
-                dl_txt = f"Stream · {sz}"
-            self.episodes_table.setItem(r, 5, QTableWidgetItem(dl_txt))
+                st_it.setIcon(ico_cloud)
+                st_it.setToolTip(f"Stream ({sz})" if sz else "Stream")
+            self.episodes_table.setItem(r, 5, st_it)
 
         dl_cnt = sum(1 for e in eps if e.get("downloaded"))
-        self.summary_stats_lbl.setText(f"{len(eps)} Folgen · {dl_cnt} lokal")
+        self.summary_stats_lbl.setText(f"{dl_cnt} / {len(eps)}" if eps else "")
 
     def _on_podcast_grid_double_clicked(self, item: QListWidgetItem) -> None:
         pid = item.data(Qt.ItemDataRole.UserRole)
@@ -1252,7 +1346,7 @@ class TuneSyncMainWindow(QMainWindow):
             self.hide()
             self.tray_icon.showMessage(
                 "TuneSync",
-                f"{self.download_mgr.active_count} Downloads laufen im Hintergrund weiter.",
+                f"{self.download_mgr.active_count} Downloads aktiv.",
             )
             return
         self.mini_player.hide()
@@ -1267,7 +1361,10 @@ class TuneSyncMainWindow(QMainWindow):
 
     def _update_download_indicators(self) -> None:
         active = self.download_mgr.active_count
-        self.dl_activity_btn.setText(f"Downloads ({active})" if active > 0 else "Downloads")
+        self.dl_activity_btn.setIcon(
+            make_glyph_icon("download", "#007aff" if active > 0 else "#3a3a3c", 16)
+        )
+        self.dl_activity_btn.setToolTip(f"Downloads ({active})" if active > 0 else "Downloads (Strg+J)")
         self.bg_dl_bar.setVisible(active > 0)
         if active > 0:
             self.bg_dl_bar.setValue(self.download_mgr.overall_progress_percent())
@@ -1279,14 +1376,14 @@ class TuneSyncMainWindow(QMainWindow):
             self.reload_podcast_view()
 
     def _on_bg_download_finished(self, _eid: int, title: str, _path: str) -> None:
-        self.status_lbl.setText(f"Geladen: {title}")
+        self.status_lbl.setText(title)
         self._update_download_indicators()
         self.reload_sidebar()
         if self.stack.currentWidget() == self.podcast_page:
             self.reload_podcast_view()
 
     def _on_bg_download_failed(self, _eid: int, title: str, err: str) -> None:
-        self.status_lbl.setText(f"Fehler ({title}): {err}")
+        self.status_lbl.setText(f"{title}: {err}")
         self._update_download_indicators()
         if self.stack.currentWidget() == self.podcast_page:
             self.reload_podcast_view()
@@ -1314,7 +1411,7 @@ class TuneSyncMainWindow(QMainWindow):
     def _set_now_playing_ui(self, title: str, subtitle: str, artwork_path: str = "") -> None:
         self.lcd_title.setText(title)
         self.lcd_sub.setText(subtitle)
-        self.lcd_cover_lbl.setPixmap(make_cover_pixmap(title, subtitle, artwork_path, size=40, radius=6))
+        self.lcd_cover_lbl.setPixmap(make_cover_pixmap(title, subtitle, artwork_path, size=38, radius=6))
         self.mini_player.update_now_playing(title, subtitle, artwork_path)
 
     def _on_track_double_clicked(self, row: int, _col: int) -> None:
@@ -1340,7 +1437,7 @@ class TuneSyncMainWindow(QMainWindow):
         info_act = menu.addAction("Informationen…")
         info_act.triggered.connect(lambda: self._open_track_info(int(track["id"])))
 
-        pl_menu = menu.addMenu("Zur Liste hinzufügen")
+        pl_menu = menu.addMenu("Liste")
         for pl in self.db.list_playlists():
             if pl.get("is_smart"):
                 continue
@@ -1350,7 +1447,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         rate_menu = menu.addMenu("Wertung")
         for stars in range(0, 6):
-            lbl = f"{stars} / 5" if stars else "Keine"
+            lbl = f"{stars} / 5" if stars else "—"
             act = rate_menu.addAction(lbl)
             act.triggered.connect(lambda _chk=False, s=stars, t_id=int(track["id"]): self._rate_track(t_id, s))
 
@@ -1362,7 +1459,6 @@ class TuneSyncMainWindow(QMainWindow):
     def _add_to_playlist(self, playlist_id: int, track_id: int) -> None:
         self.db.add_track_to_playlist(playlist_id, track_id)
         self.reload_sidebar()
-        self.status_lbl.setText("Zur Liste hinzugefügt")
 
     def _rate_track(self, track_id: int, stars: int) -> None:
         self.db.set_track_rating(track_id, stars)
@@ -1389,8 +1485,8 @@ class TuneSyncMainWindow(QMainWindow):
         row = self.episodes_table.currentRow()
         if 0 <= row < len(self._displayed_episodes):
             ep = self._displayed_episodes[row]
-            self.ep_detail_title.setText(f"<b>{ep['title']}</b> · {ep.get('podcast_title', '')}")
-            self.shownotes_browser.setPlainText(ep.get("description") or ep.get("subtitle") or "Keine Shownotes.")
+            self.ep_detail_title.setText(ep["title"])
+            self.shownotes_browser.setPlainText(ep.get("description") or ep.get("subtitle") or "")
 
     def _on_episode_double_clicked(self, row: int, _col: int) -> None:
         if 0 <= row < len(self._displayed_episodes):
@@ -1422,9 +1518,7 @@ class TuneSyncMainWindow(QMainWindow):
         if row < 0 or row >= len(self._displayed_episodes):
             return
         ep = self._displayed_episodes[row]
-        ep_id = int(ep["id"])
-        if self.download_mgr.enqueue(ep_id):
-            self.status_lbl.setText(f"Wartend: {ep['title']}")
+        if self.download_mgr.enqueue(int(ep["id"])):
             self.reload_podcast_view()
 
     def _remove_episode_download(self, ep_id: int) -> None:
@@ -1452,8 +1546,7 @@ class TuneSyncMainWindow(QMainWindow):
             str(self.pod_keep_combo.currentData()),
             self.pod_delete_played_chk.isChecked(),
         )
-        removed = self.podcast_engine.apply_retention_policy(self._current_podcast_id)
-        self.status_lbl.setText(f"Gespeichert ({removed} bereinigt)")
+        self.podcast_engine.apply_retention_policy(self._current_podcast_id)
         self.reload_podcast_view()
 
     def _unsubscribe_current_podcast(self) -> None:
@@ -1462,7 +1555,7 @@ class TuneSyncMainWindow(QMainWindow):
         ans = QMessageBox.question(
             self,
             "Deabonnieren",
-            "Podcast abbestellen und geladene Folgen entfernen?",
+            "Sendung entfernen?",
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
@@ -1476,10 +1569,10 @@ class TuneSyncMainWindow(QMainWindow):
     def trigger_podcast_refresh(self, podcast_id: Optional[int] = None) -> None:
         if self._refresh_worker and self._refresh_worker.isRunning():
             return
-        self.status_lbl.setText("Aktualisiere Feeds…")
+        self.status_lbl.setText("Aktualisiere…")
         self._refresh_worker = PodcastRefreshWorker(self.podcast_engine, podcast_id)
         self._refresh_worker.progress.connect(
-            lambda c, t, title: self.status_lbl.setText(f"Feed {c}/{t}: {title}")
+            lambda c, t, title: self.status_lbl.setText(f"{c}/{t} · {title}")
         )
         self._refresh_worker.episodes_to_enqueue.connect(
             lambda ids: self.download_mgr.enqueue_many([int(x) for x in ids])
@@ -1489,8 +1582,7 @@ class TuneSyncMainWindow(QMainWindow):
 
     def _on_podcasts_refreshed(self, summaries: list[dict[str, Any]]) -> None:
         new_cnt = sum(int(s.get("new_episodes") or 0) for s in summaries)
-        dl_cnt = sum(int(s.get("auto_downloaded") or 0) for s in summaries)
-        self.status_lbl.setText(f"{new_cnt} neu · {dl_cnt} eingereiht")
+        self.status_lbl.setText(f"+{new_cnt}" if new_cnt else "")
         self.reload_sidebar()
         if self.stack.currentWidget() == self.podcast_page:
             self.reload_podcast_view()
@@ -1499,7 +1591,7 @@ class TuneSyncMainWindow(QMainWindow):
     def _import_files_dialog(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            "Dateien importieren",
+            "Importieren",
             str(Path.home()),
             "Medien (*.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wav *.m4b *.mp4 *.m4v)",
         )
@@ -1508,18 +1600,17 @@ class TuneSyncMainWindow(QMainWindow):
             if self.library_mgr.import_file(f) is not None:
                 count += 1
         if count:
-            self.status_lbl.setText(f"{count} Dateien importiert")
             self._populate_music_views()
 
     def _import_folder_dialog(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Ordner wählen", str(Path.home()))
+        folder = QFileDialog.getExistingDirectory(self, "Ordner", str(Path.home()))
         if not folder:
             return
-        cnt = self.library_mgr.scan_directory(
+        self.library_mgr.scan_directory(
             folder,
-            progress_cb=lambda c, t, fn: self.status_lbl.setText(f"Import {c}/{t}: {fn}"),
+            progress_cb=lambda c, t, fn: self.status_lbl.setText(f"{c}/{t} · {fn}"),
         )
-        self.status_lbl.setText(f"{cnt} Dateien importiert")
+        self.status_lbl.setText("")
         self._populate_music_views()
 
     def _create_playlist_dialog(self) -> None:
@@ -1534,7 +1625,6 @@ class TuneSyncMainWindow(QMainWindow):
         if dlg.exec() and dlg.created_or_updated_id is not None:
             self.reload_sidebar()
             self.show_playlist_view(dlg.created_or_updated_id)
-            self.status_lbl.setText("Liste gespeichert")
 
     def open_selected_track_info(self) -> None:
         row = self.tracks_table.currentRow()
@@ -1542,44 +1632,26 @@ class TuneSyncMainWindow(QMainWindow):
             self._open_track_info(int(self._displayed_tracks[row]["id"]))
         elif self._displayed_tracks:
             self._open_track_info(int(self._displayed_tracks[0]["id"]))
-        else:
-            QMessageBox.information(self, "Auswahl", "Bitte einen Titel auswählen.")
 
     def _open_track_info(self, track_id: int) -> None:
         dlg = TrackInfoDialog(self.db, self.library_mgr, track_id, parent=self)
         if dlg.exec():
             self.reload_sidebar()
             self._populate_music_views()
-            self.status_lbl.setText("Metadaten gespeichert")
 
     def open_equalizer_dialog(self) -> None:
         dlg = EqualizerDialog(self.db, self.player, parent=self)
-        if dlg.exec():
-            self.status_lbl.setText(f"EQ: {self.player.eq_preset}")
+        dlg.exec()
 
     def open_cd_rip_dialog(self) -> None:
         detected_cd = self.library_mgr.detect_audio_cd_device() or "/dev/cdrom"
-        src, ok = QInputDialog.getText(
-            self,
-            "CD-Import",
-            "Laufwerk oder Pfad:",
-            text=detected_cd,
-        )
+        src, ok = QInputDialog.getText(self, "CD-Import", "Laufwerk:", text=detected_cd)
         if not ok or not src.strip():
             return
-        album_title, ok2 = QInputDialog.getText(
-            self,
-            "Albumtitel",
-            "Album:",
-            text="Audio-CD",
-        )
+        album_title, ok2 = QInputDialog.getText(self, "Album", "Name:", text="Audio-CD")
         if not ok2:
             return
-        dest_dir = QFileDialog.getExistingDirectory(
-            self,
-            "Zielordner wählen",
-            str(Path.home() / "Musik"),
-        )
+        dest_dir = QFileDialog.getExistingDirectory(self, "Zielordner", str(Path.home() / "Musik"))
         if not dest_dir:
             return
         imported, msg = self.library_mgr.rip_audio_cd(
@@ -1590,26 +1662,22 @@ class TuneSyncMainWindow(QMainWindow):
             device_path=src.strip(),
             progress_cb=lambda st: self.status_lbl.setText(st),
         )
-        self.status_lbl.setText(msg)
+        self.status_lbl.setText("")
         if imported > 0:
             self._populate_music_views()
-            QMessageBox.information(self, "CD-Import", msg)
         else:
             QMessageBox.warning(self, "CD-Import", msg)
 
     def _on_cycle_speed(self) -> None:
         new_rate = self.player.cycle_playback_rate()
         self.speed_btn.setText(f"{new_rate:g}×")
-        self.status_lbl.setText(f"Tempo: {new_rate:g}×")
 
     def _export_opml_dialog(self) -> None:
-        dest, _ = QFileDialog.getSaveFileName(self, "OPML exportieren", "tunesync_podcasts.opml", "OPML (*.opml)")
+        dest, _ = QFileDialog.getSaveFileName(self, "OPML", "podcasts.opml", "OPML (*.opml)")
         if dest:
             self.podcast_engine.export_opml(dest)
-            self.status_lbl.setText(f"Exportiert: {dest}")
 
-    def _on_device_sync_completed(self, msg: str) -> None:
-        self.status_lbl.setText(msg)
+    def _on_device_sync_completed(self, _msg: str) -> None:
         self.reload_sidebar()
         if self.stack.currentWidget() == self.podcast_page:
             self.reload_podcast_view()
@@ -1716,6 +1784,5 @@ class TuneSyncMainWindow(QMainWindow):
                     dev.udid, dev.name, dev.device_class, dev.model_name, dev.product_version
                 )
                 if prof.get("auto_sync_on_connect", 1) and dev.paired:
-                    self.status_lbl.setText(f"Auto-Sync: {dev.name}…")
                     self.device_page.load_device(dev)
                     self.device_page.trigger_sync()

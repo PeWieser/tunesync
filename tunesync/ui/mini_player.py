@@ -131,16 +131,18 @@ class MiniPlayerWindow(QWidget):
         right.setSpacing(4)
 
         top_hdr = QHBoxLayout()
-        self.title_lbl = QLabel("Keine Wiedergabe")
+        self.title_lbl = QLabel("—")
         self.title_lbl.setObjectName("MiniTitle")
-        self.expand_btn = QPushButton("Vollansicht")
+        self.expand_btn = QPushButton()
+        self.expand_btn.setIcon(make_glyph_icon("expand", "#ffffff", 14))
+        self.expand_btn.setToolTip("Vollansicht")
         self.expand_btn.setObjectName("ExpandBtn")
         self.expand_btn.clicked.connect(self._restore_main)
         top_hdr.addWidget(self.title_lbl, 1)
         top_hdr.addWidget(self.expand_btn)
         right.addLayout(top_hdr)
 
-        self.sub_lbl = QLabel("TuneSync Bereit")
+        self.sub_lbl = QLabel("")
         self.sub_lbl.setObjectName("MiniSub")
         right.addWidget(self.sub_lbl)
 

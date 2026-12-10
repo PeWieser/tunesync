@@ -1,6 +1,8 @@
-"""Monochrome Vektor-Icons nach Apple Human Interface Guidelines (keine Emojis, klare Konturen)."""
+"""Monochrome Vektor-Icons für eine selbsterklärende Oberfläche ohne Emojis und ohne überflüssigen Text."""
 
 from __future__ import annotations
+
+import math
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
@@ -15,7 +17,7 @@ def _new_canvas(size: int) -> tuple[QPixmap, QPainter]:
 
 
 def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
-    """Zeichnet klare, monochrome System-Piktogramme (1.6 px Strichstärke) nach HIG-Vorbild."""
+    """Zeichnet klare, monochrome Vektor-Piktogramme (SF-Symbols-Stil)."""
     pix, p = _new_canvas(size)
     col = QColor(color)
     pen = QPen(
@@ -30,7 +32,6 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
     s = float(size)
 
     if kind == "music":
-        # Doppelte Achtelnote
         p.drawLine(QPointF(s * 0.38, s * 0.72), QPointF(s * 0.38, s * 0.24))
         p.drawLine(QPointF(s * 0.80, s * 0.64), QPointF(s * 0.80, s * 0.18))
         p.drawLine(QPointF(s * 0.38, s * 0.24), QPointF(s * 0.80, s * 0.18))
@@ -40,7 +41,6 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         p.drawEllipse(QRectF(s * 0.58, s * 0.54, s * 0.24, s * 0.20))
 
     elif kind == "podcast":
-        # Mikrofon / Sendewellen
         p.drawArc(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72), 35 * 16, 110 * 16)
         p.drawArc(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72), 215 * 16, 110 * 16)
         p.setBrush(col)
@@ -51,12 +51,10 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         p.drawPath(path)
 
     elif kind == "audiobook":
-        # Aufgeschlagenes Buch
         p.drawRoundedRect(QRectF(s * 0.14, s * 0.22, s * 0.36, s * 0.58), 2, 2)
         p.drawRoundedRect(QRectF(s * 0.50, s * 0.22, s * 0.36, s * 0.58), 2, 2)
 
     elif kind == "video":
-        # Filmrahmen mit Play-Dreieck
         p.drawRoundedRect(QRectF(s * 0.12, s * 0.22, s * 0.76, s * 0.56), 3, 3)
         p.setBrush(col)
         p.setPen(Qt.PenStyle.NoPen)
@@ -64,18 +62,15 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         p.drawPolygon(tri)
 
     elif kind == "iphone":
-        # Schlankes Smartphone-Gehäuse
         p.drawRoundedRect(QRectF(s * 0.26, s * 0.12, s * 0.48, s * 0.76), 3.0, 3.0)
         p.drawLine(QPointF(s * 0.43, s * 0.20), QPointF(s * 0.57, s * 0.20))
 
     elif kind == "ipod":
-        # Klassischer iPod mit Click-Wheel
         p.drawRoundedRect(QRectF(s * 0.24, s * 0.10, s * 0.52, s * 0.80), 3.0, 3.0)
         p.drawRect(QRectF(s * 0.31, s * 0.17, s * 0.38, s * 0.24))
         p.drawEllipse(QRectF(s * 0.36, s * 0.50, s * 0.28, s * 0.28))
 
     elif kind == "playlist":
-        # Listenlinien mit kleiner Note
         p.drawLine(QPointF(s * 0.16, s * 0.28), QPointF(s * 0.62, s * 0.28))
         p.drawLine(QPointF(s * 0.16, s * 0.50), QPointF(s * 0.54, s * 0.50))
         p.drawLine(QPointF(s * 0.16, s * 0.72), QPointF(s * 0.48, s * 0.72))
@@ -86,15 +81,19 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         p.drawEllipse(QRectF(s * 0.58, s * 0.62, s * 0.18, s * 0.16))
 
     elif kind == "smart_playlist":
-        # Zahnrad / Regel-Kreis
         p.drawEllipse(QRectF(s * 0.28, s * 0.28, s * 0.44, s * 0.44))
-        for dx, dy in ((0.5, 0.12), (0.5, 0.88), (0.12, 0.5), (0.88, 0.5), (0.23, 0.23), (0.77, 0.77), (0.77, 0.23), (0.23, 0.77)):
-            p.drawPoint(QPointF(s * dx, s * dy))
+        for ang_deg in range(0, 360, 45):
+            rad = math.radians(ang_deg)
+            x1 = 0.5 + 0.24 * math.cos(rad)
+            y1 = 0.5 + 0.24 * math.sin(rad)
+            x2 = 0.5 + 0.38 * math.cos(rad)
+            y2 = 0.5 + 0.38 * math.sin(rad)
+            p.drawLine(QPointF(s * x1, s * y1), QPointF(s * x2, s * y2))
 
     elif kind == "play":
         p.setBrush(col)
         p.setPen(Qt.PenStyle.NoPen)
-        tri = QPolygonF([QPointF(s * 0.32, s * 0.22), QPointF(s * 0.32, s * 0.78), QPointF(s * 0.78, s * 0.50)])
+        tri = QPolygonF([QPointF(s * 0.33, s * 0.22), QPointF(s * 0.33, s * 0.78), QPointF(s * 0.78, s * 0.50)])
         p.drawPolygon(tri)
 
     elif kind == "pause":
@@ -117,6 +116,16 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         tri = QPolygonF([QPointF(s * 0.22, s * 0.26), QPointF(s * 0.22, s * 0.74), QPointF(s * 0.66, s * 0.50)])
         p.drawPolygon(tri)
 
+    elif kind == "skip_back":
+        p.drawArc(QRectF(s * 0.18, s * 0.20, s * 0.64, s * 0.64), -130 * 16, 285 * 16)
+        p.drawLine(QPointF(s * 0.34, s * 0.14), QPointF(s * 0.22, s * 0.26))
+        p.drawLine(QPointF(s * 0.38, s * 0.30), QPointF(s * 0.22, s * 0.26))
+
+    elif kind == "skip_fwd":
+        p.drawArc(QRectF(s * 0.18, s * 0.20, s * 0.64, s * 0.64), -55 * 16, -285 * 16)
+        p.drawLine(QPointF(s * 0.66, s * 0.14), QPointF(s * 0.78, s * 0.26))
+        p.drawLine(QPointF(s * 0.62, s * 0.30), QPointF(s * 0.78, s * 0.26))
+
     elif kind == "volume":
         path = QPainterPath()
         path.moveTo(s * 0.18, s * 0.40)
@@ -135,11 +144,25 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
 
     elif kind == "sliders":
         for idx, x in enumerate((0.26, 0.50, 0.74)):
-            p.drawLine(QPointF(s * x, s * 0.20), QPointF(s * x, s * 0.80))
-            cy = (0.36, 0.62, 0.42)[idx]
+            p.drawLine(QPointF(s * x, s * 0.18), QPointF(s * x, s * 0.82))
+            cy = (0.36, 0.64, 0.40)[idx]
             p.setBrush(QColor("#ffffff"))
-            p.drawEllipse(QRectF(s * x - s * 0.09, s * cy - s * 0.09, s * 0.18, s * 0.18))
+            p.drawEllipse(QRectF(s * x - s * 0.10, s * cy - s * 0.10, s * 0.20, s * 0.20))
             p.setBrush(Qt.BrushStyle.NoBrush)
+
+    elif kind == "mini_player":
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.20, s * 0.72, s * 0.60), 2.5, 2.5)
+        p.setBrush(col)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(s * 0.48, s * 0.46, s * 0.32, s * 0.26), 1.8, 1.8)
+
+    elif kind == "expand":
+        p.drawLine(QPointF(s * 0.56, s * 0.18), QPointF(s * 0.82, s * 0.18))
+        p.drawLine(QPointF(s * 0.82, s * 0.18), QPointF(s * 0.82, s * 0.44))
+        p.drawLine(QPointF(s * 0.82, s * 0.18), QPointF(s * 0.54, s * 0.46))
+        p.drawLine(QPointF(s * 0.44, s * 0.82), QPointF(s * 0.18, s * 0.82))
+        p.drawLine(QPointF(s * 0.18, s * 0.82), QPointF(s * 0.18, s * 0.56))
+        p.drawLine(QPointF(s * 0.18, s * 0.82), QPointF(s * 0.46, s * 0.54))
 
     elif kind == "download":
         p.drawLine(QPointF(s * 0.50, s * 0.18), QPointF(s * 0.50, s * 0.64))
@@ -147,21 +170,162 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         p.drawLine(QPointF(s * 0.68, s * 0.48), QPointF(s * 0.50, s * 0.66))
         p.drawLine(QPointF(s * 0.22, s * 0.80), QPointF(s * 0.78, s * 0.80))
 
+    elif kind == "cloud":
+        path = QPainterPath()
+        path.moveTo(s * 0.28, s * 0.72)
+        path.lineTo(s * 0.72, s * 0.72)
+        path.arcTo(QRectF(s * 0.56, s * 0.42, s * 0.28, s * 0.30), -90, 180)
+        path.arcTo(QRectF(s * 0.32, s * 0.24, s * 0.36, s * 0.36), 10, 155)
+        path.arcTo(QRectF(s * 0.14, s * 0.42, s * 0.28, s * 0.30), 90, 180)
+        p.drawPath(path)
+
+    elif kind == "check_circle":
+        p.drawEllipse(QRectF(s * 0.16, s * 0.16, s * 0.68, s * 0.68))
+        p.drawLine(QPointF(s * 0.33, s * 0.52), QPointF(s * 0.46, s * 0.64))
+        p.drawLine(QPointF(s * 0.46, s * 0.64), QPointF(s * 0.68, s * 0.38))
+
     elif kind == "disc":
         p.drawEllipse(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72))
         p.drawEllipse(QRectF(s * 0.40, s * 0.40, s * 0.20, s * 0.20))
+
+    elif kind == "folder":
+        path = QPainterPath()
+        path.moveTo(s * 0.14, s * 0.28)
+        path.lineTo(s * 0.38, s * 0.28)
+        path.lineTo(s * 0.46, s * 0.36)
+        path.lineTo(s * 0.86, s * 0.36)
+        path.lineTo(s * 0.86, s * 0.76)
+        path.lineTo(s * 0.14, s * 0.76)
+        path.closeSubpath()
+        p.drawPath(path)
+
+    elif kind == "plus":
+        p.drawLine(QPointF(s * 0.50, s * 0.22), QPointF(s * 0.50, s * 0.78))
+        p.drawLine(QPointF(s * 0.22, s * 0.50), QPointF(s * 0.78, s * 0.50))
+
+    elif kind == "minus":
+        p.drawLine(QPointF(s * 0.24, s * 0.50), QPointF(s * 0.76, s * 0.50))
+
+    elif kind == "refresh" or kind == "sync":
+        p.drawArc(QRectF(s * 0.18, s * 0.18, s * 0.64, s * 0.64), 35 * 16, 130 * 16)
+        p.drawArc(QRectF(s * 0.18, s * 0.18, s * 0.64, s * 0.64), 215 * 16, 130 * 16)
+        p.drawLine(QPointF(s * 0.76, s * 0.18), QPointF(s * 0.80, s * 0.35))
+        p.drawLine(QPointF(s * 0.63, s * 0.32), QPointF(s * 0.80, s * 0.35))
+        p.drawLine(QPointF(s * 0.24, s * 0.82), QPointF(s * 0.20, s * 0.65))
+        p.drawLine(QPointF(s * 0.37, s * 0.68), QPointF(s * 0.20, s * 0.65))
+
+    elif kind == "list_view":
+        for y in (0.28, 0.50, 0.72):
+            p.drawPoint(QPointF(s * 0.20, s * y))
+            p.drawLine(QPointF(s * 0.34, s * y), QPointF(s * 0.82, s * y))
+
+    elif kind == "grid_view":
+        for x in (0.18, 0.54):
+            for y in (0.18, 0.54):
+                p.drawRoundedRect(QRectF(s * x, s * y, s * 0.28, s * 0.28), 1.8, 1.8)
+
+    elif kind == "columns":
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.20, s * 0.72, s * 0.60), 2.2, 2.2)
+        p.drawLine(QPointF(s * 0.38, s * 0.20), QPointF(s * 0.38, s * 0.80))
+        p.drawLine(QPointF(s * 0.62, s * 0.20), QPointF(s * 0.62, s * 0.80))
+
+    elif kind == "back":
+        p.drawLine(QPointF(s * 0.64, s * 0.22), QPointF(s * 0.34, s * 0.50))
+        p.drawLine(QPointF(s * 0.34, s * 0.50), QPointF(s * 0.64, s * 0.78))
+
+    elif kind == "search":
+        p.drawEllipse(QRectF(s * 0.18, s * 0.18, s * 0.48, s * 0.48))
+        p.drawLine(QPointF(s * 0.60, s * 0.60), QPointF(s * 0.82, s * 0.82))
+
+    elif kind == "link":
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.36, s * 0.40, s * 0.28), 4, 4)
+        p.drawRoundedRect(QRectF(s * 0.44, s * 0.36, s * 0.40, s * 0.28), 4, 4)
+
+    elif kind == "backup":
+        p.drawRoundedRect(QRectF(s * 0.18, s * 0.22, s * 0.64, s * 0.56), 3, 3)
+        p.drawLine(QPointF(s * 0.18, s * 0.56), QPointF(s * 0.82, s * 0.56))
+        p.drawPoint(QPointF(s * 0.68, s * 0.67))
+
+    elif kind == "restore":
+        p.drawArc(QRectF(s * 0.20, s * 0.20, s * 0.60, s * 0.60), 40 * 16, 280 * 16)
+        p.drawLine(QPointF(s * 0.22, s * 0.18), QPointF(s * 0.20, s * 0.38))
+        p.drawLine(QPointF(s * 0.40, s * 0.36), QPointF(s * 0.20, s * 0.38))
+
+    elif kind == "camera":
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.30, s * 0.72, s * 0.48), 3, 3)
+        p.drawLine(QPointF(s * 0.36, s * 0.22), QPointF(s * 0.64, s * 0.22))
+        p.drawEllipse(QRectF(s * 0.36, s * 0.40, s * 0.28, s * 0.28))
+
+    elif kind == "trash":
+        p.drawLine(QPointF(s * 0.22, s * 0.28), QPointF(s * 0.78, s * 0.28))
+        p.drawRoundedRect(QRectF(s * 0.28, s * 0.28, s * 0.44, s * 0.52), 2, 2)
+        p.drawLine(QPointF(s * 0.40, s * 0.20), QPointF(s * 0.60, s * 0.20))
 
     elif kind == "dot_unread":
         p.setBrush(QColor("#007aff"))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(QRectF(s * 0.28, s * 0.28, s * 0.44, s * 0.44))
 
+    elif kind == "check":
+        p.drawLine(QPointF(s * 0.22, s * 0.54), QPointF(s * 0.42, s * 0.74))
+        p.drawLine(QPointF(s * 0.42, s * 0.74), QPointF(s * 0.78, s * 0.28))
+
+    elif kind == "close":
+        p.drawLine(QPointF(s * 0.26, s * 0.26), QPointF(s * 0.74, s * 0.74))
+        p.drawLine(QPointF(s * 0.74, s * 0.26), QPointF(s * 0.26, s * 0.74))
+
+    elif kind == "sliders":
+        for x, knob_y in ((0.28, 0.36), (0.50, 0.64), (0.72, 0.42)):
+            p.drawLine(QPointF(s * x, s * 0.20), QPointF(s * x, s * 0.80))
+            p.setBrush(QColor("#ffffff"))
+            p.drawEllipse(QRectF(s * x - 2.6, s * knob_y - 2.6, 5.2, 5.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+    elif kind == "info":
+        p.drawEllipse(QRectF(s * 0.16, s * 0.16, s * 0.68, s * 0.68))
+        p.drawLine(QPointF(s * 0.50, s * 0.46), QPointF(s * 0.50, s * 0.70))
+        p.drawPoint(QPointF(s * 0.50, s * 0.32))
+
+    elif kind == "image":
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.22, s * 0.68, s * 0.56), 3, 3)
+        p.drawEllipse(QRectF(s * 0.28, s * 0.32, s * 0.14, s * 0.14))
+        p.drawLine(QPointF(s * 0.20, s * 0.72), QPointF(s * 0.44, s * 0.50))
+        p.drawLine(QPointF(s * 0.44, s * 0.50), QPointF(s * 0.60, s * 0.64))
+        p.drawLine(QPointF(s * 0.60, s * 0.64), QPointF(s * 0.78, s * 0.44))
+
+    elif kind == "text":
+        for y, w in ((0.30, 0.64), (0.50, 0.64), (0.70, 0.42)):
+            p.drawLine(QPointF(s * 0.18, s * y), QPointF(s * (0.18 + w), s * y))
+
+    p.end()
+    return QIcon(pix)
+
+
+def make_rating_icon(rating: int, max_stars: int = 5, width: int = 56, height: int = 12) -> QIcon:
+    """Zeichnet eine ruhige 5-Punkte-Wertungsleiste (ohne Zahlen- oder Text-Rauschen)."""
+    pix = QPixmap(width, height)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    r = max(0, min(max_stars, int(rating)))
+    dot_d = 5.6
+    gap = 4.5
+    total_w = max_stars * dot_d + (max_stars - 1) * gap
+    x0 = (width - total_w) / 2.0
+    y0 = (height - dot_d) / 2.0
+
+    p.setPen(Qt.PenStyle.NoPen)
+    for idx in range(max_stars):
+        p.setBrush(QColor("#007aff") if idx < r else QColor("#dedee6"))
+        p.drawEllipse(QRectF(x0 + idx * (dot_d + gap), y0, dot_d, dot_d))
+
     p.end()
     return QIcon(pix)
 
 
 def make_device_hero_pixmap(device_class: str, size: int = 44) -> QPixmap:
-    """Zeichnet eine reduzierte Vektor-Gerätegrafik für den Geräte-Header (ohne Emoji)."""
+    """Zeichnet eine reduzierte Vektor-Gerätegrafik für den Geräte-Header."""
     pix, p = _new_canvas(size)
     s = float(size)
     p.setBrush(QColor("#f2f3f7"))

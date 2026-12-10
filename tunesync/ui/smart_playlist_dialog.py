@@ -20,29 +20,30 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.database import Database
+from .icons import make_glyph_icon
 
 SMART_FIELDS: list[tuple[str, str]] = [
     ("genre", "Genre"),
     ("artist", "Künstler"),
     ("album", "Album"),
     ("title", "Titel"),
-    ("rating", "Wertung (Sterne 0–5)"),
-    ("play_count", "Wiedergaben (Zähler)"),
+    ("rating", "Wertung"),
+    ("play_count", "Wiedergaben"),
     ("year", "Jahr"),
-    ("bitrate_kbps", "Bitrate (kbps)"),
-    ("media_kind", "Medienart (music / audiobook / video)"),
+    ("bitrate_kbps", "Bitrate"),
+    ("media_kind", "Art"),
 ]
 
 SMART_OPERATORS: list[tuple[str, str]] = [
     ("contains", "enthält"),
-    ("not_contains", "enthält nicht"),
-    ("is", "ist"),
-    ("is_not", "ist nicht"),
-    ("starts_with", "beginnt mit"),
-    ("gte", "ist größer oder gleich (>=)"),
-    ("lte", "ist kleiner oder gleich (<=)"),
-    ("gt", "ist größer als (>)"),
-    ("lt", "ist kleiner als (<)"),
+    ("not_contains", "ohne"),
+    ("is", "="),
+    ("is_not", "!="),
+    ("starts_with", "beginnt"),
+    ("gte", ">="),
+    ("lte", "<="),
+    ("gt", ">"),
+    ("lt", "<"),
 ]
 
 SORT_OPTIONS: list[tuple[str, str]] = [
@@ -77,11 +78,12 @@ class _RuleRowWidget(QWidget):
             self.op_combo.addItem(lbl, key)
 
         self.val_edit = QLineEdit(self)
-        self.val_edit.setPlaceholderText("Wert (z. B. Rock, 4, 2020 …)")
+        self.val_edit.setPlaceholderText("Wert")
 
-        self.rem_btn = QPushButton("−", self)
-        self.rem_btn.setFixedWidth(30)
-        self.rem_btn.setToolTip("Regel entfernen")
+        self.rem_btn = QPushButton(self)
+        self.rem_btn.setObjectName("IconBtn")
+        self.rem_btn.setIcon(make_glyph_icon("minus", "#3a3a3c", 14))
+        self.rem_btn.setToolTip("Entfernen")
         self.rem_btn.clicked.connect(lambda: on_remove(self))
 
         lay.addWidget(self.field_combo, 2)
@@ -127,20 +129,21 @@ class SmartPlaylistDialog(QDialog):
         root.setSpacing(10)
 
         name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("<b>Name:</b>"))
         self.name_edit = QLineEdit(self)
-        self.name_edit.setPlaceholderText("z. B. 5-Sterne Favoriten")
+        self.name_edit.setPlaceholderText("Name")
         name_row.addWidget(self.name_edit, 1)
         root.addLayout(name_row)
 
         match_row = QHBoxLayout()
-        match_row.addWidget(QLabel("Erfüllt"))
         self.match_combo = QComboBox(self)
-        self.match_combo.addItem("alle Regeln", "all")
-        self.match_combo.addItem("eine Regel", "any")
+        self.match_combo.addItem("Alle Regeln", "all")
+        self.match_combo.addItem("Beliebige Regel", "any")
         match_row.addWidget(self.match_combo)
         match_row.addStretch()
-        add_rule_btn = QPushButton("+ Regel", self)
+        add_rule_btn = QPushButton(self)
+        add_rule_btn.setObjectName("IconBtn")
+        add_rule_btn.setIcon(make_glyph_icon("plus", "#3a3a3c", 14))
+        add_rule_btn.setToolTip("Regel hinzufügen")
         add_rule_btn.clicked.connect(lambda: self._add_rule_row())
         match_row.addWidget(add_rule_btn)
         root.addLayout(match_row)
@@ -154,7 +157,7 @@ class SmartPlaylistDialog(QDialog):
 
         # Limit & Sortierung
         lim_row = QHBoxLayout()
-        self.limit_chk = QCheckBox("Maximal", self)
+        self.limit_chk = QCheckBox("Max.", self)
         self.limit_spin = QSpinBox(self)
         self.limit_spin.setRange(1, 10000)
         self.limit_spin.setValue(25)
@@ -163,11 +166,10 @@ class SmartPlaylistDialog(QDialog):
             self.sort_combo.addItem(lbl, k)
         lim_row.addWidget(self.limit_chk)
         lim_row.addWidget(self.limit_spin)
-        lim_row.addWidget(QLabel("Titel, ausgewählt nach:"))
         lim_row.addWidget(self.sort_combo, 1)
         root.addLayout(lim_row)
 
-        self.only_checked_chk = QCheckBox("Nur markierte Titel einbeziehen", self)
+        self.only_checked_chk = QCheckBox("Nur markierte", self)
         root.addWidget(self.only_checked_chk)
 
         self.preview_lbl = QLabel("", self)
@@ -175,14 +177,22 @@ class SmartPlaylistDialog(QDialog):
         root.addWidget(self.preview_lbl)
 
         btn_row = QHBoxLayout()
-        preview_btn = QPushButton("Aktualisieren", self)
+        preview_btn = QPushButton(self)
+        preview_btn.setObjectName("IconBtn")
+        preview_btn.setIcon(make_glyph_icon("refresh", "#3a3a3c", 14))
+        preview_btn.setToolTip("Treffer prüfen")
         preview_btn.clicked.connect(self._update_preview)
         btn_row.addWidget(preview_btn)
         btn_row.addStretch()
-        cancel_btn = QPushButton("Abbrechen", self)
+        cancel_btn = QPushButton(self)
+        cancel_btn.setObjectName("IconBtn")
+        cancel_btn.setIcon(make_glyph_icon("close", "#3a3a3c", 15))
+        cancel_btn.setToolTip("Abbrechen")
         cancel_btn.clicked.connect(self.reject)
-        save_btn = QPushButton("Speichern", self)
-        save_btn.setObjectName("PrimaryBtn")
+        save_btn = QPushButton(self)
+        save_btn.setObjectName("IconPrimaryBtn")
+        save_btn.setIcon(make_glyph_icon("check", "#ffffff", 15))
+        save_btn.setToolTip("Speichern")
         save_btn.clicked.connect(self._save)
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(save_btn)
@@ -245,7 +255,7 @@ class SmartPlaylistDialog(QDialog):
 
     def _update_preview(self) -> None:
         matched = self.db.evaluate_smart_playlist(self.build_spec())
-        self.preview_lbl.setText(f"{len(matched)} passende Titel")
+        self.preview_lbl.setText(f"{len(matched)}")
 
     def _save(self) -> None:
         name = self.name_edit.text().strip()

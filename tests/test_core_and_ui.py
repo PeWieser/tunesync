@@ -185,8 +185,7 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
         external_power_connected=True,
         mount_point=str(tmp_path / "afc"),
     )
-    assert "74%" in dev_chg.battery_status_label()
-    assert "Lädt" in dev_chg.battery_status_label()
+    assert "74%+" == dev_chg.battery_status_label()
     assert "74%+" == dev_chg.battery_badge_short()
 
     dev_dis = AppleDevice(
@@ -196,7 +195,7 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
         battery_percent=18,
         battery_charging=False,
     )
-    assert "18%" in dev_dis.battery_status_label()
+    assert "18%" == dev_dis.battery_status_label()
 
     # 2. Erzeuge 14 Podcast-Episoden und lade sie über den BackgroundDownloadManager herunter
     items_xml = []
@@ -452,3 +451,59 @@ def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> N
     assert ok_res
 
     win.close()
+
+
+def test_v20_flatpak_manifest_and_self_explanatory_icon_ui(tmp_path: Path) -> None:
+    import json
+    import xml.etree.ElementTree as ET
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.ui.main_window import TuneSyncMainWindow
+
+    repo_root = Path(__file__).resolve().parent.parent
+    manifest_path = repo_root / "io.github.tunesync.TuneSync.json"
+    pydeps_path = repo_root / "flatpak" / "python3-dependencies.json"
+    metainfo_path = repo_root / "flatpak" / "io.github.tunesync.TuneSync.metainfo.xml"
+    desktop_path = repo_root / "flatpak" / "io.github.tunesync.TuneSync.desktop"
+    icon_path = repo_root / "flatpak" / "io.github.tunesync.TuneSync.svg"
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["app-id"] == "io.github.tunesync.TuneSync"
+    assert manifest["runtime"] == "org.kde.Platform"
+    assert manifest["base"] == "com.riverbankcomputing.PyQt.BaseApp"
+    assert "--filesystem=/run/usbmuxd" in manifest["finish-args"]
+    assert "--talk-name=org.freedesktop.Flatpak" in manifest["finish-args"]
+
+    pydeps = json.loads(pydeps_path.read_text(encoding="utf-8"))
+    assert len(pydeps["sources"]) >= 8
+    for src in pydeps["sources"]:
+        assert len(src["sha256"]) == 64
+
+    tree = ET.parse(metainfo_path)
+    assert tree.getroot().findtext("id") == "io.github.tunesync.TuneSync"
+    assert desktop_path.is_file()
+    assert icon_path.is_file()
+
+    # Prüfe Icon-First-Toolbar (keine überflüssigen Button-Texte)
+    app = QApplication.instance() or QApplication([])
+    db = Database(tmp_path / "v20.db")
+    win = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    assert win.eq_btn.text() == ""
+    assert win.mini_btn.text() == ""
+    assert win.dl_activity_btn.text() == ""
+    assert win.btn_col_browser.text() == ""
+    assert win.btn_music_list.text() == ""
+    assert win.btn_music_grid.text() == ""
+    assert win.add_source_btn.text() == ""
+    assert win.only_unplayed_chk.text() == ""
+    assert win.device_page.sync_now_btn.text() == ""
+    assert win.device_page.pair_btn.text() == ""
+    assert win.device_page.tabs.tabText(0) == ""
+
+    tid = db.upsert_track({"file_path": str(tmp_path / "x.mp3"), "title": "Test", "artist": "Artist"})
+    from tunesync.ui.track_info_dialog import TrackInfoDialog
+    ti = TrackInfoDialog(db, win.library_mgr, tid, win)
+    assert ti.tabs.tabText(0) == ""
+    assert ti.tabs.tabText(1) == ""
+    ti.close()
+    win.close()
+
