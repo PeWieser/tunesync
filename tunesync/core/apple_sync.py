@@ -43,11 +43,33 @@ class AppleDevice:
     model_name: str = ""
     product_version: str = ""
     battery_percent: int = -1
+    battery_charging: bool = False
+    battery_full_charged: bool = False
+    external_power_connected: bool = False
     total_bytes: int = 0
     free_bytes: int = 0
     paired: bool = True
     mount_point: str = ""  # Für klassische iPods
     installed_media_apps: list[tuple[str, str]] = field(default_factory=list)
+
+    def battery_status_label(self) -> str:
+        """Formatiert Akkustand + Ladezustand lesbar für Seitenleiste und Geräte-Header."""
+        if self.battery_percent < 0:
+            return "Akku: n/v"
+        if self.battery_full_charged or (self.battery_percent >= 100 and self.external_power_connected):
+            return f"🔌 {self.battery_percent}% (Vollständig geladen)"
+        if self.battery_charging:
+            return f"⚡ {self.battery_percent}% (Wird geladen)"
+        if self.external_power_connected:
+            return f"🔌 {self.battery_percent}% (Netzbetrieb)"
+        icon = "🪫" if self.battery_percent <= 20 else "🔋"
+        return f"{icon} {self.battery_percent}% (Entlädt / Akkubetrieb)"
+
+    def battery_badge_short(self) -> str:
+        if self.battery_percent < 0:
+            return ""
+        sym = "⚡" if (self.battery_charging or self.external_power_connected) else ("🪫" if self.battery_percent <= 20 else "🔋")
+        return f"{sym}{self.battery_percent}%"
 
 
 def _run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str, str]:
@@ -113,6 +135,9 @@ class AppleDeviceManager:
                     model_name="iPhone17,1 (iPhone 16 Pro)",
                     product_version="18.2",
                     battery_percent=88,
+                    battery_charging=True,
+                    battery_full_charged=False,
+                    external_power_connected=True,
                     total_bytes=256 * 1024**3,
                     free_bytes=142 * 1024**3,
                     paired=True,
@@ -147,6 +172,9 @@ class AppleDeviceManager:
             total_b = 0
             free_b = 0
             batt = -1
+            batt_charging = False
+            batt_full = False
+            ext_power = False
 
             if paired and shutil.which("ideviceinfo"):
                 rc_i, info_out, _ = _run_cmd(["ideviceinfo", "-u", udid], timeout=8)
@@ -172,7 +200,13 @@ class AppleDeviceManager:
                 if rc_b == 0:
                     bkv = self._parse_kv(batt_out)
                     if "BatteryCurrentCapacity" in bkv:
-                        batt = int(bkv["BatteryCurrentCapacity"])
+                        try:
+                            batt = int(bkv["BatteryCurrentCapacity"])
+                        except ValueError:
+                            batt = -1
+                    batt_charging = bkv.get("BatteryIsCharging", "").lower() == "true"
+                    batt_full = bkv.get("FullyCharged", "").lower() == "true"
+                    ext_power = bkv.get("ExternalConnected", "").lower() == "true"
 
             apps = self.list_ios_sharing_apps(udid) if paired else []
             self.db.get_or_create_device_profile(udid, name, "ios_modern", model, ios_ver)
@@ -184,6 +218,9 @@ class AppleDeviceManager:
                     model_name=model,
                     product_version=ios_ver,
                     battery_percent=batt,
+                    battery_charging=batt_charging,
+                    battery_full_charged=batt_full,
+                    external_power_connected=ext_power,
                     total_bytes=total_b,
                     free_bytes=free_b,
                     paired=paired,
@@ -296,23 +333,44 @@ class AppleDeviceManager:
         if profile["sync_podcasts"]:
             pod_mode = profile["sync_podcasts_mode"]
             sel_pods = set(json.loads(profile.get("selected_podcasts_json") or "[]"))
-            all_pods = self.db.list_podcasts()
-            for pod in all_pods:
-                pid = int(pod["id"])
-                if sel_pods and pid not in sel_pods:
-                    continue
-                pod_eps = self.db.list_episodes(podcast_id=pid, only_downloaded=True)
-                if pod_mode == "unplayed":
-                    pod_eps = [e for e in pod_eps if not e.get("played")]
-                elif pod_mode.startswith("last_"):
-                    try:
-                        n = int(pod_mode.split("_")[1])
-                        pod_eps = pod_eps[:n]
-                    except ValueError:
-                        pass
+
+            if pod_mode.startswith("global_last_"):
+                # Die N neuesten Episoden über ALLE (bzw. ausgewählten) Podcasts hinweg
+                try:
+                    global_n = int(pod_mode.split("_")[-1])
+                except ValueError:
+                    global_n = 10
+                all_dl_eps = self.db.list_episodes(only_downloaded=True)
+                if sel_pods:
+                    all_dl_eps = [e for e in all_dl_eps if int(e["podcast_id"]) in sel_pods]
                 if profile.get("remove_played_podcasts_on_sync"):
-                    pod_eps = [e for e in pod_eps if not e.get("played")]
-                episodes.extend(pod_eps)
+                    all_dl_eps = [e for e in all_dl_eps if not e.get("played")]
+                episodes = all_dl_eps[:global_n]
+            else:
+                all_pods = self.db.list_podcasts()
+                for pod in all_pods:
+                    pid = int(pod["id"])
+                    if sel_pods and pid not in sel_pods:
+                        continue
+                    pod_eps = self.db.list_episodes(podcast_id=pid, only_downloaded=True)
+                    if pod_mode == "unplayed":
+                        pod_eps = [e for e in pod_eps if not e.get("played")]
+                    elif pod_mode.startswith("last_unplayed_"):
+                        pod_eps = [e for e in pod_eps if not e.get("played")]
+                        try:
+                            n = int(pod_mode.split("_")[-1])
+                            pod_eps = pod_eps[:n]
+                        except ValueError:
+                            pass
+                    elif pod_mode.startswith("last_"):
+                        try:
+                            n = int(pod_mode.split("_")[1])
+                            pod_eps = pod_eps[:n]
+                        except ValueError:
+                            pass
+                    if profile.get("remove_played_podcasts_on_sync"):
+                        pod_eps = [e for e in pod_eps if not e.get("played")]
+                    episodes.extend(pod_eps)
 
         return {
             "profile": profile,

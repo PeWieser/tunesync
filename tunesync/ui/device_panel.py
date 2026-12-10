@@ -77,19 +77,49 @@ class DeviceSummaryPanel(QWidget):
         hc_layout.addWidget(icon_lbl)
 
         info_col = QVBoxLayout()
+        title_row = QHBoxLayout()
         self.dev_title_lbl = QLabel("Kein Apple-Gerät ausgewählt")
         self.dev_title_lbl.setStyleSheet("font-size: 18px; font-weight: 700; color: #1d1d1f;")
+        self.battery_badge_lbl = QLabel("Akku: n/v")
+        self.battery_badge_lbl.setStyleSheet(
+            "background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; "
+            "border-radius: 11px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
+        )
+        title_row.addWidget(self.dev_title_lbl)
+        title_row.addSpacing(8)
+        title_row.addWidget(self.battery_badge_lbl)
+        title_row.addStretch()
+
         self.dev_meta_lbl = QLabel("Bitte iPhone/iPad per USB anschließen oder klassischen iPod einstecken.")
         self.dev_meta_lbl.setStyleSheet("color: #6e6e73; font-size: 12px;")
-        info_col.addWidget(self.dev_title_lbl)
+        info_col.addLayout(title_row)
         info_col.addWidget(self.dev_meta_lbl)
 
+        bars_row = QHBoxLayout()
         self.capacity_bar = QProgressBar()
-        self.capacity_bar.setMaximumHeight(14)
+        self.capacity_bar.setMaximumHeight(10)
         self.capacity_bar.setRange(0, 100)
         self.capacity_bar.setValue(0)
-        self.capacity_bar.setFormat("Speicherbelegung: %p%")
-        info_col.addWidget(self.capacity_bar)
+        self.capacity_bar.setTextVisible(False)
+
+        self.battery_bar = QProgressBar()
+        self.battery_bar.setMaximumHeight(10)
+        self.battery_bar.setFixedWidth(160)
+        self.battery_bar.setRange(0, 100)
+        self.battery_bar.setValue(0)
+        self.battery_bar.setTextVisible(False)
+        self.battery_bar.setStyleSheet(
+            "QProgressBar { background: #e5e5ea; border-radius: 5px; } "
+            "QProgressBar::chunk { background: #34c759; border-radius: 5px; }"
+        )
+        bars_row.addWidget(self.capacity_bar, 1)
+        bars_row.addSpacing(10)
+        bars_row.addWidget(self.battery_bar)
+
+        self.capacity_lbl = QLabel("Kapazität wird nach USB-Freigabe angezeigt")
+        self.capacity_lbl.setStyleSheet("color: #515154; font-size: 11px;")
+        info_col.addLayout(bars_row)
+        info_col.addWidget(self.capacity_lbl)
         hc_layout.addLayout(info_col, 1)
 
         btn_col = QVBoxLayout()
@@ -173,9 +203,15 @@ class DeviceSummaryPanel(QWidget):
         pmode_row.addWidget(QLabel("Automatisch einbeziehen:"))
         self.podcast_mode_combo = QComboBox()
         self.podcast_mode_combo.addItem("Alle ungespielten Folgen", "unplayed")
-        self.podcast_mode_combo.addItem("Die 3 neuesten Folgen pro Podcast", "last_3")
+        self.podcast_mode_combo.addItem("Die 10 neuesten Folgen (über alle Podcasts)", "global_last_10")
+        self.podcast_mode_combo.addItem("Die 20 neuesten Folgen (über alle Podcasts)", "global_last_20")
+        self.podcast_mode_combo.addItem("Die 10 neuesten Folgen pro Podcast", "last_10")
         self.podcast_mode_combo.addItem("Die 5 neuesten Folgen pro Podcast", "last_5")
-        self.podcast_mode_combo.addItem("Alle heruntergeladenen Folgen", "all_downloaded")
+        self.podcast_mode_combo.addItem("Die 3 neuesten Folgen pro Podcast", "last_3")
+        self.podcast_mode_combo.addItem("Die neuesten Folgen pro Podcast (1 je Podcast)", "last_1")
+        self.podcast_mode_combo.addItem("Die 10 neuesten ungespielten Folgen pro Podcast", "last_unplayed_10")
+        self.podcast_mode_combo.addItem("Die 5 neuesten ungespielten Folgen pro Podcast", "last_unplayed_5")
+        self.podcast_mode_combo.addItem("Alle heruntergeladenen Folgen (Alles synchronisieren)", "all_downloaded")
         pmode_row.addWidget(self.podcast_mode_combo, 1)
         pod_layout.addLayout(pmode_row)
 
@@ -223,10 +259,35 @@ class DeviceSummaryPanel(QWidget):
             device.product_version,
         )
 
-        batt_txt = f" • Akku: {device.battery_percent}%" if device.battery_percent >= 0 else ""
         ver_txt = f" • iOS {device.product_version}" if device.product_version else ""
         self.dev_title_lbl.setText(f"{device.name}  ({device.model_name})")
-        self.dev_meta_lbl.setText(f"Kennung: {device.udid}{ver_txt}{batt_txt}")
+        self.dev_meta_lbl.setText(f"Kennung: {device.udid}{ver_txt}")
+        self.battery_badge_lbl.setText(device.battery_status_label())
+
+        if device.battery_percent >= 0:
+            self.battery_bar.setVisible(True)
+            self.battery_bar.setValue(device.battery_percent)
+            if device.battery_percent <= 20 and not device.battery_charging:
+                self.battery_badge_lbl.setStyleSheet(
+                    "background: #ffebee; color: #b71c1c; border: 1px solid #ef9a9a; "
+                    "border-radius: 11px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
+                )
+            elif device.battery_charging or device.external_power_connected:
+                self.battery_badge_lbl.setStyleSheet(
+                    "background: #e3f2fd; color: #0d47a1; border: 1px solid #90caf9; "
+                    "border-radius: 11px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
+                )
+            else:
+                self.battery_badge_lbl.setStyleSheet(
+                    "background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; "
+                    "border-radius: 11px; padding: 3px 10px; font-size: 12px; font-weight: 600;"
+                )
+        else:
+            self.battery_bar.setVisible(False)
+            self.battery_badge_lbl.setStyleSheet(
+                "background: #f2f2f7; color: #636366; border: 1px solid #d1d1d6; "
+                "border-radius: 11px; padding: 3px 10px; font-size: 12px;"
+            )
 
         if device.total_bytes > 0:
             used = max(0, device.total_bytes - device.free_bytes)
@@ -234,10 +295,11 @@ class DeviceSummaryPanel(QWidget):
             free_gb = device.free_bytes / (1024**3)
             tot_gb = device.total_bytes / (1024**3)
             self.capacity_bar.setValue(pct)
-            self.capacity_bar.setFormat(f"Belegt: {pct}% ({free_gb:.1f} GB frei von {tot_gb:.1f} GB)")
+            batt_extra = f"   |   {device.battery_status_label()}" if device.battery_percent >= 0 else ""
+            self.capacity_lbl.setText(f"Speicher belegt: {pct}%  •  {free_gb:.1f} GB frei von {tot_gb:.1f} GB{batt_extra}")
         else:
             self.capacity_bar.setValue(0)
-            self.capacity_bar.setFormat("Kapazität wird nach USB-Freigabe angezeigt")
+            self.capacity_lbl.setText("Kapazität wird nach USB-Freigabe angezeigt")
 
         self.target_app_combo.setEnabled(device.device_class == "ios_modern")
         idx_app = self.target_app_combo.findData(profile.get("target_ios_app"))

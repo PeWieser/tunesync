@@ -159,12 +159,17 @@ class Database:
                 "podcast_global_auto_download": "1",
                 "music_watch_dirs": json.dumps([str(Path.home() / "Music")]),
                 "auto_sync_devices": "1",
+                "close_to_tray": "1",
             }
             for k, v in defaults.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                     (k, v),
                 )
+            # Schema-Migration für Cover-Art Spalte in tracks (v1.1+)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(tracks)").fetchall()}
+            if "artwork_path" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN artwork_path TEXT DEFAULT ''")
 
     @staticmethod
     def now_iso() -> str:
@@ -193,8 +198,8 @@ class Database:
                 INSERT INTO tracks (
                     file_path, title, artist, album, album_artist, genre,
                     track_number, year, duration_sec, bitrate_kbps, file_size,
-                    media_kind, checked, added_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    media_kind, artwork_path, checked, added_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(file_path) DO UPDATE SET
                     title = excluded.title,
                     artist = excluded.artist,
@@ -206,7 +211,8 @@ class Database:
                     duration_sec = excluded.duration_sec,
                     bitrate_kbps = excluded.bitrate_kbps,
                     file_size = excluded.file_size,
-                    media_kind = excluded.media_kind
+                    media_kind = excluded.media_kind,
+                    artwork_path = CASE WHEN excluded.artwork_path != '' THEN excluded.artwork_path ELSE tracks.artwork_path END
                 RETURNING id
                 """,
                 (
@@ -222,6 +228,7 @@ class Database:
                     int(meta.get("bitrate_kbps") or 0),
                     int(meta.get("file_size") or 0),
                     meta.get("media_kind") or "music",
+                    meta.get("artwork_path") or "",
                     int(meta.get("checked", 1)),
                     now,
                 ),
@@ -268,6 +275,34 @@ class Database:
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
             return [dict(r) for r in rows]
+
+    def list_albums(self, media_kind: str = "music", search: str = "") -> list[dict[str, Any]]:
+        """Gruppiert Titel nach Album für die iTunes Cover-Grid-Ansicht."""
+        where = ["media_kind = ?"]
+        params: list[Any] = [media_kind]
+        if search.strip():
+            s = f"%{search.strip()}%"
+            where.append("(album LIKE ? OR artist LIKE ? OR title LIKE ?)")
+            params.extend([s, s, s])
+        sql = f"""
+            SELECT
+                album,
+                COALESCE(NULLIF(album_artist, ''), artist) AS artist,
+                MAX(year) AS year,
+                COUNT(id) AS track_count,
+                SUM(duration_sec) AS total_duration_sec,
+                MAX(artwork_path) AS artwork_path
+            FROM tracks
+            WHERE {' AND '.join(where)}
+            GROUP BY album, COALESCE(NULLIF(album_artist, ''), artist)
+            ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE
+        """
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def set_podcast_local_artwork(self, podcast_id: int, local_img_path: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE podcasts SET artwork_local = ? WHERE id = ?", (local_img_path, podcast_id))
 
     def set_track_checked(self, track_id: int, checked: bool) -> None:
         with self._connect() as conn:

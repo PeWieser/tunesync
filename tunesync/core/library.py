@@ -1,14 +1,15 @@
-"""Mediathek-Scanner & Metadaten-Parser (MP3, M4A/AAC, FLAC, OGG, WAV, M4B, MP4) via Mutagen."""
+"""Mediathek-Scanner, Cover-Art-Extraktor & Metadaten-Parser (MP3, M4A/AAC, FLAC, OGG, WAV, M4B, MP4) via Mutagen."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 import mutagen
 
-from .database import Database
+from .database import Database, default_data_dir
 
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wav"}
 AUDIOBOOK_EXTENSIONS = {".m4b"}
@@ -32,8 +33,59 @@ def _parse_int_prefix(val: str) -> int:
     return int(digits) if digits else 0
 
 
-def extract_media_metadata(file_path: Path | str) -> dict[str, Any]:
-    """Liest ID3 / MP4 / Vorbis Tags aus einer Mediendatei."""
+def _artwork_cache_dir(custom_dir: Optional[Path] = None) -> Path:
+    d = custom_dir if custom_dir else (default_data_dir() / "artwork_cache")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _extract_embedded_artwork(raw_file: Any, source_path: Path, cache_dir: Optional[Path] = None) -> str:
+    """Extrahiert eingebettete Cover-Bilder (ID3 APIC, MP4 covr, FLAC pictures) oder cover.jpg im Ordner."""
+    try:
+        img_bytes: Optional[bytes] = None
+        ext = ".jpg"
+
+        if raw_file is not None:
+            # FLAC Pictures
+            if getattr(raw_file, "pictures", None):
+                pic = raw_file.pictures[0]
+                img_bytes = pic.data
+                if "png" in (getattr(pic, "mime", "") or "").lower():
+                    ext = ".png"
+            # ID3 (MP3) APIC Frames oder MP4 'covr'
+            elif getattr(raw_file, "tags", None) is not None:
+                tags = raw_file.tags
+                if hasattr(tags, "getall"):
+                    apics = tags.getall("APIC")
+                    if apics:
+                        img_bytes = apics[0].data
+                        if "png" in (getattr(apics[0], "mime", "") or "").lower():
+                            ext = ".png"
+                elif isinstance(tags, dict) or hasattr(tags, "get"):
+                    covr = tags.get("covr")
+                    if covr:
+                        first_cov = covr[0]
+                        img_bytes = bytes(first_cov)
+
+        if img_bytes:
+            digest = hashlib.sha1(img_bytes[:8192] + str(len(img_bytes)).encode()).hexdigest()[:20]
+            out_file = _artwork_cache_dir(cache_dir) / f"cov_{digest}{ext}"
+            if not out_file.exists():
+                out_file.write_bytes(img_bytes)
+            return str(out_file)
+
+        # Fallback: cover.jpg / folder.jpg im selben Album-Ordner
+        for candidate in ("cover.jpg", "cover.png", "folder.jpg", "folder.png", "Cover.jpg"):
+            cand_p = source_path.parent / candidate
+            if cand_p.is_file():
+                return str(cand_p)
+    except Exception:
+        pass
+    return ""
+
+
+def extract_media_metadata(file_path: Path | str, artwork_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Liest ID3 / MP4 / Vorbis Tags + Album-Artwork aus einer Mediendatei."""
     p = Path(file_path).resolve()
     ext = p.suffix.lower()
     if ext in AUDIOBOOK_EXTENSIONS:
@@ -56,6 +108,7 @@ def extract_media_metadata(file_path: Path | str) -> dict[str, Any]:
         "bitrate_kbps": 0,
         "file_size": p.stat().st_size if p.exists() else 0,
         "media_kind": kind,
+        "artwork_path": "",
     }
 
     try:
@@ -91,8 +144,9 @@ def extract_media_metadata(file_path: Path | str) -> dict[str, Any]:
                     meta["media_kind"] = "audiobook"
             meta["track_number"] = track_nr
             meta["year"] = year
+
+        meta["artwork_path"] = _extract_embedded_artwork(raw, p, artwork_dir)
     except Exception:
-        # Fallback auf Dateinamen, falls Datei keinen oder ungewöhnlichen Header hat
         pass
 
     return meta
@@ -101,14 +155,15 @@ def extract_media_metadata(file_path: Path | str) -> dict[str, Any]:
 class MediaLibraryManager:
     """Verwaltet das Scannen von Musikordnern, Einzelimport und M3U-Playlist-Export."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, artwork_dir: Optional[Path] = None) -> None:
         self.db = db
+        self.artwork_dir = artwork_dir
 
     def import_file(self, file_path: Path | str) -> Optional[int]:
         p = Path(file_path)
         if not p.is_file() or p.suffix.lower() not in ALL_MEDIA_EXTENSIONS:
             return None
-        meta = extract_media_metadata(p)
+        meta = extract_media_metadata(p, self.artwork_dir)
         return self.db.upsert_track(meta)
 
     def scan_directory(

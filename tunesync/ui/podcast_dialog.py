@@ -56,11 +56,13 @@ class SubscribeWorker(QThread):
 
     def run(self) -> None:
         try:
+            # Nur Feed + Metadaten holen; eigentlicher Episoden-Download läuft über die Hintergrund-Queue!
             res = self.engine.subscribe(
                 self.feed_url,
                 auto_download=self.auto_dl,
                 keep_rule=self.keep_rule,
                 download_latest_count=1 if self.auto_dl else 0,
+                enqueue_downloads_cb=lambda _ids: None,
             )
             self.subscribed.emit(res)
         except Exception as exc:

@@ -217,12 +217,40 @@ class PodcastEngine:
             "episodes": episodes,
         }
 
+    def ensure_podcast_artwork(self, podcast_id: int) -> str:
+        """Lädt das Podcast-Cover einmalig lokal herunter (für Cover-Grid & MiniPlayer)."""
+        pod = self.db.get_podcast(podcast_id)
+        if not pod:
+            return ""
+        existing = pod.get("artwork_local") or ""
+        if existing and Path(existing).is_file():
+            return existing
+        art_url = (pod.get("artwork_url") or "").strip()
+        if not art_url:
+            return ""
+        try:
+            art_dir = self.download_dir / "_artwork"
+            art_dir.mkdir(parents=True, exist_ok=True)
+            ext = ".png" if ".png" in art_url.lower() else ".jpg"
+            dest = art_dir / f"podcast_{podcast_id}{ext}"
+            if os.path.isfile(art_url):
+                dest.write_bytes(Path(art_url).read_bytes())
+            else:
+                r = requests.get(art_url, headers={"User-Agent": USER_AGENT}, timeout=12)
+                r.raise_for_status()
+                dest.write_bytes(r.content)
+            self.db.set_podcast_local_artwork(podcast_id, str(dest))
+            return str(dest)
+        except Exception:
+            return ""
+
     def subscribe(
         self,
         feed_url: str,
         auto_download: bool = True,
         keep_rule: str = "unplayed",
         download_latest_count: int = 1,
+        enqueue_downloads_cb: Optional[Callable[[list[int]], None]] = None,
     ) -> dict[str, Any]:
         """Abonniert einen Podcast wie in iTunes: speichert Feed + Episoden und lädt auf Wunsch direkt die neueste Folge."""
         parsed = self.parse_feed(feed_url)
@@ -238,9 +266,9 @@ class PodcastEngine:
                 "keep_rule": keep_rule,
             }
         )
+        self.ensure_podcast_artwork(podcast_id)
 
-        # Beim ersten Abonnieren in iTunes: Nur die neuesten N Folgen als ungespielt/Auto-Download-Kandidat behandeln,
-        # ältere Back-Catalog-Folgen bleiben verfügbar, fluten aber nicht sofort die Festplatte.
+        # Beim ersten Abonnieren in iTunes: Nur die neuesten N Folgen als Auto-Download-Kandidat behandeln
         sorted_eps = sorted(parsed["episodes"], key=lambda x: x.get("pub_timestamp", 0.0), reverse=True)
         new_ids: list[int] = []
         for idx, ep in enumerate(sorted_eps):
@@ -250,12 +278,16 @@ class PodcastEngine:
 
         downloaded_now = 0
         if auto_download and new_ids:
-            for ep_id in new_ids:
-                try:
-                    self.download_episode(ep_id)
-                    downloaded_now += 1
-                except Exception:
-                    pass
+            if enqueue_downloads_cb is not None:
+                enqueue_downloads_cb(new_ids)
+                downloaded_now = len(new_ids)
+            else:
+                for ep_id in new_ids:
+                    try:
+                        self.download_episode(ep_id)
+                        downloaded_now += 1
+                    except Exception:
+                        pass
 
         self.apply_retention_policy(podcast_id)
         return {
@@ -263,10 +295,15 @@ class PodcastEngine:
             "title": parsed["title"],
             "total_episodes": len(sorted_eps),
             "downloaded_now": downloaded_now,
+            "queued_episode_ids": new_ids if auto_download else [],
         }
 
     # ---------------- Feed-Aktualisierung & Auto-Download ----------------
-    def refresh_podcast(self, podcast_id: int) -> dict[str, Any]:
+    def refresh_podcast(
+        self,
+        podcast_id: int,
+        enqueue_downloads_cb: Optional[Callable[[list[int]], None]] = None,
+    ) -> dict[str, Any]:
         podcast = self.db.get_podcast(podcast_id)
         if not podcast:
             raise ValueError(f"Podcast {podcast_id} existiert nicht.")
@@ -285,6 +322,7 @@ class PodcastEngine:
                 "delete_played": podcast["delete_played"],
             }
         )
+        self.ensure_podcast_artwork(podcast_id)
 
         new_episode_ids: list[int] = []
         for ep in parsed["episodes"]:
@@ -295,12 +333,16 @@ class PodcastEngine:
         auto_downloaded = 0
         global_auto = self.db.get_setting("podcast_global_auto_download", "1") == "1"
         if global_auto and podcast["auto_download"] and new_episode_ids:
-            for ep_id in new_episode_ids:
-                try:
-                    self.download_episode(ep_id)
-                    auto_downloaded += 1
-                except Exception:
-                    pass
+            if enqueue_downloads_cb is not None:
+                enqueue_downloads_cb(new_episode_ids)
+                auto_downloaded = len(new_episode_ids)
+            else:
+                for ep_id in new_episode_ids:
+                    try:
+                        self.download_episode(ep_id)
+                        auto_downloaded += 1
+                    except Exception:
+                        pass
 
         cleaned = self.apply_retention_policy(podcast_id)
         return {
@@ -309,11 +351,13 @@ class PodcastEngine:
             "new_episodes": len(new_episode_ids),
             "auto_downloaded": auto_downloaded,
             "cleaned_episodes": cleaned,
+            "queued_episode_ids": new_episode_ids if (global_auto and podcast["auto_download"]) else [],
         }
 
     def refresh_all_podcasts(
         self,
         progress_cb: Optional[Callable[[int, int, str], None]] = None,
+        enqueue_downloads_cb: Optional[Callable[[list[int]], None]] = None,
     ) -> list[dict[str, Any]]:
         podcasts = self.db.list_podcasts()
         summaries: list[dict[str, Any]] = []
@@ -322,7 +366,7 @@ class PodcastEngine:
             if progress_cb:
                 progress_cb(idx, total, p["title"])
             try:
-                res = self.refresh_podcast(int(p["id"]))
+                res = self.refresh_podcast(int(p["id"]), enqueue_downloads_cb=enqueue_downloads_cb)
                 summaries.append(res)
             except Exception as exc:
                 summaries.append(

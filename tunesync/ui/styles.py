@@ -211,6 +211,48 @@ QTabBar::tab:selected {
     border-bottom-color: #ffffff;
 }
 
+/* iTunes Cover-Grid-Ansicht (QListWidget IconMode) */
+QListWidget#CoverGrid {
+    background-color: #ffffff;
+    border: none;
+    outline: 0;
+    padding: 14px;
+}
+
+QListWidget#CoverGrid::item {
+    background-color: transparent;
+    border-radius: 10px;
+    padding: 8px;
+    color: #1d1d1f;
+}
+
+QListWidget#CoverGrid::item:hover {
+    background-color: #f2f4f9;
+}
+
+QListWidget#CoverGrid::item:selected {
+    background-color: #e5f0ff;
+    color: #0055cc;
+    font-weight: 600;
+}
+
+/* Segment-Umschalter (Liste / Cover-Grid) */
+QPushButton#SegBtn {
+    background-color: #efeff4;
+    border: 1px solid #c7c7cc;
+    padding: 5px 14px;
+    min-width: 86px;
+    font-size: 12px;
+    color: #3a3a3c;
+}
+
+QPushButton#SegBtn:checked {
+    background-color: #007aff;
+    border-color: #006ae6;
+    color: #ffffff;
+    font-weight: 600;
+}
+
 /* Untere Status- & Speicherbalken-Leiste */
 QFrame#BottomStatusBar {
     background-color: #ebebf0;

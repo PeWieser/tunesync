@@ -148,4 +148,107 @@ def test_gui_renders_offscreen(tmp_path: Path) -> None:
     win.show()
     app.processEvents()
     assert win.windowTitle().startswith("TuneSync")
+
+    # Cover-Grid Ansichten umschalten
+    win.set_music_display_style("grid")
+    app.processEvents()
+    win.set_podcast_display_style("grid")
+    app.processEvents()
+
+    # MiniPlayer öffnen und zurückkehren
+    win.enter_mini_player()
+    app.processEvents()
+    assert win.mini_player.isVisible()
+    win.exit_mini_player()
+    app.processEvents()
+    assert win.isVisible()
     win.close()
+
+
+def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> None:
+    import time
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.download_manager import BackgroundDownloadManager
+
+    app = QApplication.instance() or QApplication([])
+    db = Database(tmp_path / "v11.db")
+    pod_engine = PodcastEngine(db, download_root=tmp_path / "pods")
+    sync_mgr = AppleDeviceManager(db)
+
+    # 1. Prüfe Akkustand- und Ladezustands-Formatierung
+    dev_chg = AppleDevice(
+        udid="SIM-BATT-1",
+        name="Max iPhone",
+        device_class="ios_modern",
+        battery_percent=74,
+        battery_charging=True,
+        external_power_connected=True,
+        mount_point=str(tmp_path / "afc"),
+    )
+    assert "74%" in dev_chg.battery_status_label()
+    assert "Wird geladen" in dev_chg.battery_status_label()
+    assert "⚡74%" == dev_chg.battery_badge_short()
+
+    dev_dis = AppleDevice(
+        udid="SIM-BATT-2",
+        name="iPad",
+        device_class="ios_modern",
+        battery_percent=18,
+        battery_charging=False,
+    )
+    assert "18%" in dev_dis.battery_status_label()
+    assert "Entlädt" in dev_dis.battery_status_label()
+
+    # 2. Erzeuge 14 Podcast-Episoden und lade sie über den BackgroundDownloadManager herunter
+    items_xml = []
+    for i in range(1, 15):
+        mp3 = tmp_path / f"ep_{i:02d}.mp3"
+        mp3.write_bytes(f"AUDIO-{i}".encode())
+        items_xml.append(
+            f"<item><guid>g-{i}</guid><title>Folge {i:02d}</title>"
+            f"<pubDate>Wed, {i:02d} Dec 2026 10:00:00 GMT</pubDate>"
+            f"<enclosure url='{mp3}' length='8' type='audio/mpeg'/></item>"
+        )
+    rss = tmp_path / "many.xml"
+    rss.write_text(
+        f"<?xml version='1.0'?><rss version='2.0'><channel><title>MegaCast</title>"
+        + "".join(items_xml)
+        + "</channel></rss>",
+        encoding="utf-8",
+    )
+    sub = pod_engine.subscribe(str(rss), auto_download=False, download_latest_count=0)
+    all_eps = db.list_episodes(podcast_id=sub["podcast_id"])
+    assert len(all_eps) == 14
+
+    dl_mgr = BackgroundDownloadManager(db, pod_engine, max_concurrent=2)
+    dl_mgr.enqueue_many([int(e["id"]) for e in all_eps])
+
+    deadline = time.time() + 10.0
+    while dl_mgr.active_count > 0 and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.03)
+    app.processEvents()
+
+    dl_eps = db.list_episodes(podcast_id=sub["podcast_id"], only_downloaded=True)
+    assert len(dl_eps) == 14
+
+    # 3. Sync-Modus 'global_last_10' testen -> darf exakt die 10 neuesten Folgen synchronisieren!
+    db.get_or_create_device_profile(dev_chg.udid, dev_chg.name, "ios_modern")
+    db.save_device_profile(
+        {
+            "udid": dev_chg.udid,
+            "target_ios_app": "org.videolan.vlc-ios",
+            "auto_sync_on_connect": True,
+            "sync_music": False,
+            "sync_music_mode": "all",
+            "selected_playlists": [],
+            "sync_podcasts": True,
+            "sync_podcasts_mode": "global_last_10",
+            "selected_podcasts": [],
+            "remove_played_podcasts_on_sync": True,
+        }
+    )
+    plan = sync_mgr.build_sync_plan(dev_chg.udid)
+    assert len(plan["episodes"]) == 10
+    res = sync_mgr.sync_device(dev_chg)
+    assert res["copied"] == 10
