@@ -129,7 +129,10 @@ jobs:
           MID="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           printf '%s' "${MID}" > /etc/machine-id
           printf '%s' "${MID}" > /var/lib/dbus/machine-id
-          echo "machine-id: $(wc -c < /etc/machine-id) Zeichen"
+          echo "machine-id: ${MID} ($(wc -c < /etc/machine-id) Zeichen)"
+          echo "==> FUSE-Status:"
+          ls -l /dev/fuse 2>&1 || echo "/dev/fuse fehlt"
+          flatpak-builder --version
           ls -l /etc/machine-id
           mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
           flatpak --version
@@ -152,6 +155,7 @@ jobs:
             --repo=repo \
             --arch="${ARCH}" \
             --install-deps-from=flathub \
+            --disable-rofiles-fuse \
             build-dir "${MANIFEST}" 2>&1 | tee build.log
           flatpak build-bundle --arch="${ARCH}" repo \
             "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}"
