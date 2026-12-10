@@ -32,7 +32,13 @@ jobs:
             fonts-dejavu-core fonts-liberation desktop-file-utils
 
       - name: Python-Abhängigkeiten
-        run: pip install PyQt6 pytest requests mutagen feedparser
+        run: |
+          # Modul fuer die Audio-Wiedergabe braucht zusaetzlich libva
+          sudo apt-get install -y -qq libva2 libva-drm2 libva-x11-2 || true
+          pip install PyQt6 pytest requests mutagen feedparser
+
+      - name: Projekt installieren
+        run: pip install --no-build-isolation -e .
 
       - name: Manifest, AppStream und Desktop-Datei prüfen
         run: python3 packaging/validate_flatpak.py
