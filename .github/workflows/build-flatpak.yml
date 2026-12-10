@@ -60,6 +60,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Container vorbereiten
+        run: |
+          # Ohne machine-id kann rofiles-fuse keinen Bus oeffnen
+          if [ ! -s /etc/machine-id ]; then
+            mkdir -p /etc /var/lib/dbus
+            head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /etc/machine-id
+            cp /etc/machine-id /var/lib/dbus/machine-id 2>/dev/null || true
+          fi
+          ls -l /etc/machine-id
+          mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+          flatpak --version
+          flatpak-builder --version
+
       - name: Runtime installieren
         run: |
           flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
