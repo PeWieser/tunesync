@@ -507,3 +507,171 @@ def test_v20_flatpak_manifest_and_self_explanatory_icon_ui(tmp_path: Path) -> No
     ti.close()
     win.close()
 
+
+def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.i18n import set_language, tr
+    from tunesync.core.library import extract_media_metadata, write_video_metadata_ffmpeg
+    from tunesync.core.metadata_fetcher import MetadataFetcher, guess_video_info_from_filename
+    from tunesync.ui.main_window import TuneSyncMainWindow
+    from tunesync.ui.settings_dialog import SettingsDialog
+
+    # 1. Dateinamen-Erkennung wie PeWieser/videometaeditor
+    tv_guess = guess_video_info_from_filename("Severance.S01E04.The.You.You.Are.1080p.mkv")
+    assert tv_guess["is_tv"] is True
+    assert tv_guess["show_name"] == "Severance"
+    assert tv_guess["season_number"] == 1
+    assert tv_guess["episode_number"] == 4
+    assert tv_guess["episode_id"] == "S01E04"
+
+    mov_guess = guess_video_info_from_filename("Interstellar (2014) 2160p BluRay.mp4")
+    assert mov_guess["is_tv"] is False
+    assert mov_guess["title"] == "Interstellar"
+    assert mov_guess["year"] == 2014
+
+    # 2. Verlustfreies FFmpeg-Video-Metadaten-Remuxing prüfen (CLI-Argumente + Nicht-Leere-Felder-Garantie)
+    vid_file = tmp_path / "sample_movie.mkv"
+    vid_file.write_bytes(b"MKV_HEADER")
+    captured_cmd: list[str] = []
+
+    def _fake_which(name: str):
+        return f"/usr/bin/{name}" if name in ("ffmpeg", "ffprobe") else None
+
+    def _fake_ff_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        out_p = Path(cmd[-1])
+        out_p.write_bytes(b"REMUXED_MKV")
+        return type("_R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr("tunesync.core.library.shutil.which", _fake_which)
+    monkeypatch.setattr("tunesync.core.library.subprocess.run", _fake_ff_run)
+    ok_ff = write_video_metadata_ffmpeg(
+        vid_file,
+        {
+            "title": "Severance Pilot",
+            "artist": "Ben Stiller",
+            "genre": "",  # leer -> darf NICHT geschrieben werden!
+            "year": 2022,
+            "lyrics": "Mark leads a team of office workers.",
+            "show_name": "Severance",
+            "season_number": 1,
+            "episode_number": 1,
+            "episode_id": "S01E01",
+        },
+    )
+    assert ok_ff
+    assert "title=Severance Pilot" in captured_cmd
+    assert "show=Severance" in captured_cmd
+    assert "season_number=1" in captured_cmd
+    assert "episode_sort=1" in captured_cmd
+    assert not any(arg.startswith("genre=") for arg in captured_cmd)
+
+    # 3. TMDB / MusicBrainz / OpenLibrary Fetcher (Mock-HTTP) + API-Key-Handling
+    db = Database(tmp_path / "v21.db")
+    fetcher = MetadataFetcher(db)
+
+    # Ohne TMDB-Key muss gezielt NO_TMDB_KEY gemeldet werden
+    try:
+        fetcher.search_tmdb("Inception", "movie")
+        assert False, "Expected ValueError NO_TMDB_KEY"
+    except ValueError as e:
+        assert "NO_TMDB_KEY" in str(e)
+
+    db.set_setting("api_key_tmdb", "test_tmdb_v3_key")
+
+    class _DummyResp:
+        def __init__(self, data: dict):
+            self._data = data
+            self.ok = True
+
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            return self._data
+
+    def _fake_get(url: str, **kwargs):
+        if "/genre/" in url:
+            return _DummyResp({"genres": [{"id": 878, "name": "Science Fiction"}]})
+        if "/search/movie" in url:
+            return _DummyResp({
+                "results": [{
+                    "id": 27205,
+                    "title": "Inception",
+                    "release_date": "2010-07-16",
+                    "genre_ids": [878],
+                    "overview": "Dream heist.",
+                    "poster_path": "/poster.jpg",
+                }]
+            })
+        if "/credits" in url:
+            return _DummyResp({"crew": [{"job": "Director", "name": "Christopher Nolan"}]})
+        if "musicbrainz.org" in url:
+            return _DummyResp({
+                "recordings": [{
+                    "title": "Blue in Green",
+                    "artist-credit": [{"name": "Miles Davis"}],
+                    "releases": [{"id": "rel-1", "title": "Kind of Blue", "date": "1959-08-17"}],
+                    "tags": [{"name": "jazz"}],
+                }]
+            })
+        if "openlibrary.org" in url:
+            return _DummyResp({
+                "docs": [{
+                    "title": "Dune",
+                    "author_name": ["Frank Herbert"],
+                    "first_publish_year": 1965,
+                    "subject": ["Science Fiction"],
+                    "cover_i": 12345,
+                }]
+            })
+        return _DummyResp({})
+
+    monkeypatch.setattr(fetcher.session, "get", _fake_get)
+    res_mov = fetcher.search_by_source("tmdb_movie", "Inception")
+    assert len(res_mov) == 1 and res_mov[0].artist == "Christopher Nolan" and res_mov[0].year == 2010
+    res_mus = fetcher.search_by_source("musicbrainz", "Blue in Green")
+    assert len(res_mus) == 1 and res_mus[0].album == "Kind of Blue"
+    res_ab = fetcher.search_by_source("openlibrary", "Dune")
+    assert len(res_ab) == 1 and res_ab[0].artist == "Frank Herbert"
+
+    # 4. Zebrastreifen, iTunes-Hierarchie & Live-Zweisprachigkeit (DE <-> EN) prüfen
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db.set_setting("ui_language", "de")
+    win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    assert win.tracks_table.alternatingRowColors() is True
+    assert win.episodes_table.alternatingRowColors() is True
+
+    # Kein separates "Podcasts"-Topmenü mehr, sondern Ablage / Darstellung / Steuerung / Geräte
+    top_menus_de = [a.text() for a in win.menuBar().actions()]
+    assert "Podcasts" not in top_menus_de
+    assert "Steuerung" in top_menus_de
+
+    # Seitenleisten-Hierarchie unter MEDIATHEK: Musik, Filme & Videos, Hörbücher, Podcasts
+    lib_root = win.sidebar.topLevelItem(0)
+    assert lib_root.text(0) == "MEDIATHEK"
+    children_de = [lib_root.child(i).text(0) for i in range(lib_root.childCount())]
+    assert children_de[:4] == ["Musik", "Filme & Videos", "Hörbücher", "Podcasts"]
+
+    # Geräte-Panel hat 6 gleichberechtigte iTunes-Tabs (Summary, Music, Movies, Audiobooks, Podcasts, System)
+    assert win.device_page.tabs.count() == 6
+
+    # Live-Umschaltung auf Englisch prüfen
+    db.set_setting("ui_language", "en")
+    set_language("en")
+    win.retranslate_ui("en")
+    top_menus_en = [a.text() for a in win.menuBar().actions()]
+    assert top_menus_en == ["File", "View", "Controls", "Devices"]
+    assert win.sidebar.topLevelItem(0).text(0) == "LIBRARY"
+    children_en = [win.sidebar.topLevelItem(0).child(i).text(0) for i in range(4)]
+    assert children_en == ["Music", "Movies & Videos", "Audiobooks", "Podcasts"]
+
+    sdlg = SettingsDialog(db, win)
+    assert sdlg.tmdb_edit.text() == "test_tmdb_v3_key"
+    sdlg.close()
+    win.close()
+    set_language("de")
+
+

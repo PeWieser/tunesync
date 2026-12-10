@@ -297,6 +297,28 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         for y, w in ((0.30, 0.64), (0.50, 0.64), (0.70, 0.42)):
             p.drawLine(QPointF(s * 0.18, s * y), QPointF(s * (0.18 + w), s * y))
 
+    elif kind == "settings":
+        p.drawEllipse(QRectF(s * 0.34, s * 0.34, s * 0.32, s * 0.32))
+        p.drawEllipse(QRectF(s * 0.24, s * 0.24, s * 0.52, s * 0.52))
+        for deg in range(0, 360, 45):
+            rad = math.radians(deg)
+            p.drawLine(
+                QPointF(s * (0.50 + 0.26 * math.cos(rad)), s * (0.50 + 0.26 * math.sin(rad))),
+                QPointF(s * (0.50 + 0.38 * math.cos(rad)), s * (0.50 + 0.38 * math.sin(rad))),
+            )
+
+    elif kind == "globe":
+        p.drawEllipse(QRectF(s * 0.16, s * 0.16, s * 0.68, s * 0.68))
+        p.drawEllipse(QRectF(s * 0.34, s * 0.16, s * 0.32, s * 0.68))
+        p.drawLine(QPointF(s * 0.16, s * 0.50), QPointF(s * 0.84, s * 0.50))
+
+    elif kind == "wand":
+        p.drawLine(QPointF(s * 0.20, s * 0.80), QPointF(s * 0.68, s * 0.32))
+        p.drawLine(QPointF(s * 0.72, s * 0.18), QPointF(s * 0.72, s * 0.32))
+        p.drawLine(QPointF(s * 0.65, s * 0.25), QPointF(s * 0.79, s * 0.25))
+        p.drawPoint(QPointF(s * 0.46, s * 0.24))
+        p.drawPoint(QPointF(s * 0.80, s * 0.48))
+
     p.end()
     return QIcon(pix)
 

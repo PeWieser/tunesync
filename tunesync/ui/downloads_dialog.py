@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.download_manager import BackgroundDownloadManager
+from ..core.i18n import tr
 from .icons import make_glyph_icon
 
 
@@ -33,7 +34,7 @@ class DownloadsActivityDialog(QDialog):
     def __init__(self, dl_mgr: BackgroundDownloadManager, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.dl_mgr = dl_mgr
-        self.setWindowTitle("Downloads")
+        self.setWindowTitle(tr("dl.title"))
         self.resize(680, 380)
 
         v = QVBoxLayout(self)
@@ -43,14 +44,14 @@ class DownloadsActivityDialog(QDialog):
         btn_clear = QPushButton()
         btn_clear.setObjectName("IconBtn")
         btn_clear.setIcon(make_glyph_icon("trash", "#3a3a3c", 15))
-        btn_clear.setToolTip("Abgeschlossene leeren")
+        btn_clear.setToolTip(tr("dl.clear"))
         btn_clear.clicked.connect(self.dl_mgr.clear_finished)
         top.addWidget(self.summary_lbl, 1)
         top.addWidget(btn_clear)
         v.addLayout(top)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Folge", "Sendung", "", "", ""])
+        self.table.setHorizontalHeaderLabels([tr("col.episode"), tr("col.podcast"), "", "", ""])
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)

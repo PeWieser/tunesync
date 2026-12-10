@@ -44,6 +44,7 @@ from PyQt6.QtWidgets import (
 from ..core.apple_sync import AppleDevice, AppleDeviceManager
 from ..core.database import Database
 from ..core.download_manager import BackgroundDownloadManager
+from ..core.i18n import set_language, tr
 from ..core.library import MediaLibraryManager
 from ..core.player import AudioPlayerBackend
 from ..core.podcasts import PodcastEngine
@@ -54,6 +55,7 @@ from .equalizer_dialog import EqualizerDialog
 from .icons import make_glyph_icon, make_rating_icon
 from .mini_player import MiniPlayerWindow
 from .podcast_dialog import PodcastDirectoryDialog
+from .settings_dialog import SettingsDialog
 from .smart_playlist_dialog import SmartPlaylistDialog
 from .styles import ITUNES_QSS
 from .track_info_dialog import TrackInfoDialog
@@ -117,6 +119,7 @@ class TuneSyncMainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.db = db or Database()
+        set_language(self.db.get_setting("ui_language", "de") or "de")
         self.library_mgr = MediaLibraryManager(self.db)
         self.podcast_engine = PodcastEngine(self.db)
         self.sync_mgr = AppleDeviceManager(self.db)
@@ -174,102 +177,123 @@ class TuneSyncMainWindow(QMainWindow):
         self.show_media_view("music")
         self._poll_connected_devices(initial=True)
 
-    # ---------------- Menüleiste ----------------
+    # ---------------- Menüleiste (iTunes-Hierarchie, kein eigenes Podcast-Topmenü) ----------------
     def _build_menubar(self) -> None:
         mb = self.menuBar()
+        mb.clear()
 
-        file_menu = mb.addMenu("Ablage")
-        act_add_files = QAction("Dateien…", self)
+        file_menu = mb.addMenu(tr("menu.file"))
+        act_add_files = QAction(tr("menu.add_files"), self)
         act_add_files.setShortcut("Ctrl+O")
         act_add_files.triggered.connect(self._import_files_dialog)
         file_menu.addAction(act_add_files)
 
-        act_add_dir = QAction("Ordner…", self)
+        act_add_dir = QAction(tr("menu.add_folder"), self)
         act_add_dir.setShortcut("Ctrl+Shift+O")
         act_add_dir.triggered.connect(self._import_folder_dialog)
         file_menu.addAction(act_add_dir)
 
         file_menu.addSeparator()
-        act_new_pl = QAction("Neue Liste…", self)
+        act_new_pl = QAction(tr("menu.new_playlist"), self)
         act_new_pl.setShortcut("Ctrl+N")
         act_new_pl.triggered.connect(self._create_playlist_dialog)
         file_menu.addAction(act_new_pl)
 
-        act_new_smart_pl = QAction("Intelligente Liste…", self)
+        act_new_smart_pl = QAction(tr("menu.new_smart"), self)
         act_new_smart_pl.setShortcut("Ctrl+Alt+N")
         act_new_smart_pl.triggered.connect(lambda: self.open_smart_playlist_dialog(None))
         file_menu.addAction(act_new_smart_pl)
 
-        act_track_info = QAction("Informationen…", self)
-        act_track_info.setShortcut("Ctrl+I")
-        act_track_info.triggered.connect(self.open_selected_track_info)
-        file_menu.addAction(act_track_info)
+        act_sub_dir = QAction(tr("menu.subscribe_podcast"), self)
+        act_sub_dir.setShortcut("Ctrl+U")
+        act_sub_dir.triggered.connect(self.open_podcast_directory)
+        file_menu.addAction(act_sub_dir)
 
-        act_rip_cd = QAction("Audio-CD…", self)
-        act_rip_cd.triggered.connect(self.open_cd_rip_dialog)
-        file_menu.addAction(act_rip_cd)
+        act_refresh_all = QAction(tr("menu.refresh_podcasts"), self)
+        act_refresh_all.setShortcut("Ctrl+R")
+        act_refresh_all.triggered.connect(lambda: self.trigger_podcast_refresh(None))
+        file_menu.addAction(act_refresh_all)
 
-        file_menu.addSeparator()
-        act_export_opml = QAction("OPML exportieren…", self)
+        act_export_opml = QAction(tr("menu.export_opml"), self)
         act_export_opml.triggered.connect(self._export_opml_dialog)
         file_menu.addAction(act_export_opml)
 
         file_menu.addSeparator()
-        act_quit = QAction("Beenden", self)
+        act_track_info = QAction(tr("menu.get_info"), self)
+        act_track_info.setShortcut("Ctrl+I")
+        act_track_info.triggered.connect(self.open_selected_track_info)
+        file_menu.addAction(act_track_info)
+
+        act_rip_cd = QAction(tr("menu.rip_cd"), self)
+        act_rip_cd.triggered.connect(self.open_cd_rip_dialog)
+        file_menu.addAction(act_rip_cd)
+
+        file_menu.addSeparator()
+        act_prefs = QAction(tr("menu.settings"), self)
+        act_prefs.setShortcut("Ctrl+,")
+        act_prefs.triggered.connect(self.open_settings_dialog)
+        file_menu.addAction(act_prefs)
+
+        file_menu.addSeparator()
+        act_quit = QAction(tr("menu.quit"), self)
         act_quit.setShortcut("Ctrl+Q")
         act_quit.triggered.connect(self._quit_completely)
         file_menu.addAction(act_quit)
 
-        view_menu = mb.addMenu("Darstellung")
-        act_as_list = QAction("Liste", self)
+        view_menu = mb.addMenu(tr("menu.view"))
+        act_as_list = QAction(tr("menu.as_list"), self)
         act_as_list.setShortcut("Ctrl+1")
         act_as_list.triggered.connect(lambda: self._switch_active_display_style("list"))
         view_menu.addAction(act_as_list)
 
-        act_as_grid = QAction("Alben", self)
+        act_as_grid = QAction(tr("menu.as_grid"), self)
         act_as_grid.setShortcut("Ctrl+2")
         act_as_grid.triggered.connect(lambda: self._switch_active_display_style("grid"))
         view_menu.addAction(act_as_grid)
 
-        self.act_col_browser = QAction("Spalten", self)
+        self.act_col_browser = QAction(tr("menu.columns"), self)
         self.act_col_browser.setShortcut("Ctrl+B")
         self.act_col_browser.setCheckable(True)
+        self.act_col_browser.setChecked(self._column_browser_visible)
         self.act_col_browser.toggled.connect(self.toggle_column_browser)
         view_menu.addAction(self.act_col_browser)
 
         view_menu.addSeparator()
-        act_eq = QAction("Equalizer…", self)
+        act_eq = QAction(tr("menu.equalizer"), self)
         act_eq.setShortcut("Ctrl+Alt+E")
         act_eq.triggered.connect(self.open_equalizer_dialog)
         view_menu.addAction(act_eq)
 
-        act_mini = QAction("MiniPlayer", self)
+        act_mini = QAction(tr("menu.miniplayer"), self)
         act_mini.setShortcut("Ctrl+Shift+M")
         act_mini.triggered.connect(self.enter_mini_player)
         view_menu.addAction(act_mini)
 
-        act_dl_win = QAction("Downloads…", self)
+        act_dl_win = QAction(tr("menu.downloads"), self)
         act_dl_win.setShortcut("Ctrl+J")
         act_dl_win.triggered.connect(self.open_downloads_dialog)
         view_menu.addAction(act_dl_win)
 
-        pod_menu = mb.addMenu("Podcasts")
-        act_sub_dir = QAction("Abonnieren…", self)
-        act_sub_dir.setShortcut("Ctrl+U")
-        act_sub_dir.triggered.connect(self.open_podcast_directory)
-        pod_menu.addAction(act_sub_dir)
+        ctrl_menu = mb.addMenu(tr("menu.controls"))
+        act_pp = QAction(tr("tip.play_pause"), self)
+        act_pp.setShortcut("Space")
+        act_pp.triggered.connect(self.player.toggle_play_pause)
+        ctrl_menu.addAction(act_pp)
 
-        act_refresh_all = QAction("Aktualisieren", self)
-        act_refresh_all.setShortcut("Ctrl+R")
-        act_refresh_all.triggered.connect(lambda: self.trigger_podcast_refresh(None))
-        pod_menu.addAction(act_refresh_all)
+        act_prev = QAction(tr("tip.prev"), self)
+        act_prev.triggered.connect(self._play_prev)
+        ctrl_menu.addAction(act_prev)
 
-        dev_menu = mb.addMenu("Geräte")
-        act_scan_dev = QAction("Suchen", self)
+        act_next = QAction(tr("tip.next"), self)
+        act_next.triggered.connect(self._play_next)
+        ctrl_menu.addAction(act_next)
+
+        dev_menu = mb.addMenu(tr("menu.devices"))
+        act_scan_dev = QAction(tr("menu.scan_devices"), self)
         act_scan_dev.triggered.connect(lambda: self._poll_connected_devices(initial=False))
         dev_menu.addAction(act_scan_dev)
 
-        act_toggle_sim = QAction("Demo-Gerät", self)
+        act_toggle_sim = QAction("Demo", self)
         act_toggle_sim.setCheckable(True)
         act_toggle_sim.setChecked(self.enable_demo_device)
         act_toggle_sim.toggled.connect(self._toggle_demo_device)
@@ -404,12 +428,12 @@ class TuneSyncMainWindow(QMainWindow):
         tb_layout.addWidget(lcd, 1)
         tb_layout.addSpacing(8)
 
-        # Reine Icon-Werkzeuge rechts (EQ, MiniPlayer, Downloads)
+        # Reine Icon-Werkzeuge rechts (EQ, MiniPlayer, Downloads, Einstellungen)
         self.eq_btn = QPushButton()
         self.eq_btn.setObjectName("IconBtn")
         self.eq_btn.setIcon(make_glyph_icon("sliders", "#3a3a3c", 16))
         self.eq_btn.setIconSize(QSize(16, 16))
-        self.eq_btn.setToolTip("Equalizer (Strg+Alt+E)")
+        self.eq_btn.setToolTip(tr("tip.equalizer"))
         self.eq_btn.clicked.connect(self.open_equalizer_dialog)
         tb_layout.addWidget(self.eq_btn)
 
@@ -417,7 +441,7 @@ class TuneSyncMainWindow(QMainWindow):
         self.mini_btn.setObjectName("IconBtn")
         self.mini_btn.setIcon(make_glyph_icon("mini_player", "#3a3a3c", 16))
         self.mini_btn.setIconSize(QSize(16, 16))
-        self.mini_btn.setToolTip("MiniPlayer (Strg+Umschalt+M)")
+        self.mini_btn.setToolTip(tr("tip.miniplayer"))
         self.mini_btn.clicked.connect(self.enter_mini_player)
         tb_layout.addWidget(self.mini_btn)
 
@@ -425,9 +449,18 @@ class TuneSyncMainWindow(QMainWindow):
         self.dl_activity_btn.setObjectName("IconBtn")
         self.dl_activity_btn.setIcon(make_glyph_icon("download", "#3a3a3c", 16))
         self.dl_activity_btn.setIconSize(QSize(16, 16))
-        self.dl_activity_btn.setToolTip("Downloads (Strg+J)")
+        self.dl_activity_btn.setToolTip(tr("tip.downloads"))
         self.dl_activity_btn.clicked.connect(self.open_downloads_dialog)
         tb_layout.addWidget(self.dl_activity_btn)
+        self.dl_activity_btn.setVisible(False)
+
+        self.settings_btn = QPushButton()
+        self.settings_btn.setObjectName("IconBtn")
+        self.settings_btn.setIcon(make_glyph_icon("settings", "#3a3a3c", 16))
+        self.settings_btn.setIconSize(QSize(16, 16))
+        self.settings_btn.setToolTip(tr("tip.settings"))
+        self.settings_btn.clicked.connect(self.open_settings_dialog)
+        tb_layout.addWidget(self.settings_btn)
 
         self.search_box = QLineEdit()
         self.search_box.setObjectName("SearchBox")
@@ -521,12 +554,17 @@ class TuneSyncMainWindow(QMainWindow):
 
     def _show_sidebar_add_menu(self) -> None:
         menu = QMenu(self)
-        a_pl = menu.addAction(make_glyph_icon("playlist", "#3a3a3c", 15), "Neue Liste…")
+        a_files = menu.addAction(make_glyph_icon("plus", "#3a3a3c", 15), tr("menu.add_files"))
+        a_files.triggered.connect(self._import_files_dialog)
+        a_dir = menu.addAction(make_glyph_icon("folder", "#3a3a3c", 15), tr("menu.add_folder"))
+        a_dir.triggered.connect(self._import_folder_dialog)
+        menu.addSeparator()
+        a_pl = menu.addAction(make_glyph_icon("playlist", "#3a3a3c", 15), tr("menu.new_playlist"))
         a_pl.triggered.connect(self._create_playlist_dialog)
-        a_sm = menu.addAction(make_glyph_icon("smart_playlist", "#3a3a3c", 15), "Intelligente Liste…")
+        a_sm = menu.addAction(make_glyph_icon("smart_playlist", "#3a3a3c", 15), tr("menu.new_smart"))
         a_sm.triggered.connect(lambda: self.open_smart_playlist_dialog(None))
         menu.addSeparator()
-        a_pod = menu.addAction(make_glyph_icon("podcast", "#3a3a3c", 15), "Podcast abonnieren…")
+        a_pod = menu.addAction(make_glyph_icon("podcast", "#3a3a3c", 15), tr("menu.subscribe_podcast"))
         a_pod.triggered.connect(self.open_podcast_directory)
         menu.exec(self.add_source_btn.mapToGlobal(self.add_source_btn.rect().topLeft()))
 
@@ -654,9 +692,9 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.tracks_table = QTableWidget(0, 8)
         self.tracks_table.setHorizontalHeaderLabels(
-            ["", "Titel", "Zeit", "Künstler", "Album", "Genre", "#", ""]
+            ["", tr("col.title"), tr("col.time"), tr("col.artist"), tr("col.album"), tr("col.genre"), tr("col.plays"), ""]
         )
-        self.tracks_table.setAlternatingRowColors(False)
+        self.tracks_table.setAlternatingRowColors(True)
         self.tracks_table.setShowGrid(False)
         self.tracks_table.setIconSize(QSize(56, 12))
         self.tracks_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -803,9 +841,9 @@ class TuneSyncMainWindow(QMainWindow):
         v_split = QSplitter(Qt.Orientation.Vertical)
         self.episodes_table = QTableWidget(0, 6)
         self.episodes_table.setHorizontalHeaderLabels(
-            ["", "Folge", "Sendung", "Datum", "Zeit", ""]
+            ["", tr("col.episode"), tr("col.podcast"), tr("col.date"), tr("col.time"), ""]
         )
-        self.episodes_table.setAlternatingRowColors(False)
+        self.episodes_table.setAlternatingRowColors(True)
         self.episodes_table.setShowGrid(False)
         self.episodes_table.setIconSize(QSize(15, 15))
         self.episodes_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -876,38 +914,37 @@ class TuneSyncMainWindow(QMainWindow):
         v.addWidget(self.podcast_view_stack, 1)
         return page
 
-    # ---------------- Schlanke Seitenleiste (ohne leere Platzhalter-Sektionen) ----------------
+    # ---------------- Klassische iTunes-Seitenleiste: MEDIATHEK (gleichberechtigt) -> GERÄTE -> LISTEN ----------------
     def reload_sidebar(self) -> None:
         self.sidebar.clear()
 
-        lib_root = QTreeWidgetItem(self.sidebar, ["MEDIATHEK"])
+        lib_root = QTreeWidgetItem(self.sidebar, [tr("sidebar.library")])
         lib_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        for label, kind, glyph in [
-            ("Musik", "music", "music"),
-            ("Podcasts", "podcasts", "podcast"),
-            ("Hörbücher", "audiobook", "audiobook"),
-            ("Videos", "video", "video"),
+        pods = self.db.list_podcasts()
+        total_unplayed_pods = sum(int(p.get("unplayed_count") or 0) for p in pods)
+
+        for label, kind, glyph, count_badge in [
+            (tr("sidebar.music"), "music", "music", 0),
+            (tr("sidebar.movies"), "video", "video", 0),
+            (tr("sidebar.audiobooks"), "audiobook", "audiobook", 0),
+            (tr("sidebar.podcasts"), "podcasts", "podcast", total_unplayed_pods),
         ]:
-            it = QTreeWidgetItem(lib_root, [label])
+            txt = f"{label}  {count_badge}" if count_badge > 0 else label
+            it = QTreeWidgetItem(lib_root, [txt])
             it.setIcon(0, make_glyph_icon(glyph, "#515154", 16))
             it.setData(0, Qt.ItemDataRole.UserRole, ("media", kind))
-
-        pods = self.db.list_podcasts()
-        if pods:
-            pod_root = QTreeWidgetItem(self.sidebar, ["SENDUNGEN"])
-            pod_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            for p in pods:
-                unp = int(p.get("unplayed_count") or 0)
-                title = p["title"]
-                if len(title) > 18:
-                    title = title[:17] + "…"
-                suffix = f"  {unp}" if unp > 0 else ""
-                it = QTreeWidgetItem(pod_root, [f"{title}{suffix}"])
-                it.setIcon(0, make_glyph_icon("podcast", "#636366", 15))
-                it.setData(0, Qt.ItemDataRole.UserRole, ("podcast_sub", int(p["id"])))
+            if kind == "podcasts" and pods:
+                for p in pods:
+                    unp = int(p.get("unplayed_count") or 0)
+                    title = p["title"]
+                    if len(title) > 17:
+                        title = title[:16] + "…"
+                    sub_it = QTreeWidgetItem(it, [f"{title}  {unp}" if unp > 0 else title])
+                    sub_it.setIcon(0, make_glyph_icon("podcast", "#7c7c82", 14))
+                    sub_it.setData(0, Qt.ItemDataRole.UserRole, ("podcast_sub", int(p["id"])))
 
         if self._devices_by_udid:
-            dev_root = QTreeWidgetItem(self.sidebar, ["GERÄTE"])
+            dev_root = QTreeWidgetItem(self.sidebar, [tr("sidebar.devices")])
             dev_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
             for udid, dev in self._devices_by_udid.items():
                 glyph = "iphone" if dev.device_class == "ios_modern" else "ipod"
@@ -923,7 +960,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         pls = self.db.list_playlists()
         if pls:
-            pl_root = QTreeWidgetItem(self.sidebar, ["LISTEN"])
+            pl_root = QTreeWidgetItem(self.sidebar, [tr("sidebar.playlists")])
             pl_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
             for pl in pls:
                 glyph = "smart_playlist" if pl.get("is_smart") else "playlist"
@@ -931,7 +968,14 @@ class TuneSyncMainWindow(QMainWindow):
                 it.setIcon(0, make_glyph_icon(glyph, "#515154", 16))
                 it.setData(0, Qt.ItemDataRole.UserRole, ("playlist", int(pl["id"])))
 
-        self.sidebar.expandAll()
+        # Hauptsektionen ausklappen, Podcasts aber standardmäßig kompakt halten (kein übermäßiger Podcast-Fokus)
+        for i in range(self.sidebar.topLevelItemCount()):
+            top_it = self.sidebar.topLevelItem(i)
+            top_it.setExpanded(True)
+            for c in range(top_it.childCount()):
+                ch_it = top_it.child(c)
+                if self._current_view_mode == "podcasts" and self._current_podcast_id is not None:
+                    ch_it.setExpanded(True)
 
     def _on_sidebar_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         payload = item.data(0, Qt.ItemDataRole.UserRole)
@@ -985,16 +1029,26 @@ class TuneSyncMainWindow(QMainWindow):
         self.set_music_display_style("grid")
 
     # ---------------- Musik-Ansichten ----------------
+    def _update_media_table_headers(self) -> None:
+        if self._current_view_mode == "video":
+            headers = ["", tr("col.title"), tr("col.time"), tr("col.studio"), tr("col.show_season"), tr("col.genre"), tr("col.plays"), ""]
+        elif self._current_view_mode == "audiobook":
+            headers = ["", tr("col.title"), tr("col.time"), tr("col.author"), tr("col.series"), tr("col.genre"), tr("col.plays"), ""]
+        else:
+            headers = ["", tr("col.title"), tr("col.time"), tr("col.artist"), tr("col.album"), tr("col.genre"), tr("col.plays"), ""]
+        self.tracks_table.setHorizontalHeaderLabels(headers)
+
     def show_media_view(self, media_kind: str) -> None:
         self._current_view_mode = media_kind
         self._current_playlist_id = None
         self.edit_smart_pl_btn.setVisible(False)
         titles = {
-            "music": "Musik",
-            "audiobook": "Hörbücher",
-            "video": "Videos",
+            "music": tr("sidebar.music"),
+            "audiobook": tr("sidebar.audiobooks"),
+            "video": tr("sidebar.movies"),
         }
-        self.media_header_lbl.setText(titles.get(media_kind, "Mediathek"))
+        self.media_header_lbl.setText(titles.get(media_kind, tr("sidebar.library")))
+        self._update_media_table_headers()
         self.stack.setCurrentWidget(self.music_page)
         self._populate_music_views()
 
@@ -1041,7 +1095,7 @@ class TuneSyncMainWindow(QMainWindow):
         try:
             genres = sorted({(t.get("genre") or "").strip() for t in base_tracks if (t.get("genre") or "").strip()})
             self.col_genres_list.clear()
-            all_g_item = QListWidgetItem(f"Genres ({len(genres)})")
+            all_g_item = QListWidgetItem(f"{tr('col.all_genres')} ({len(genres)})")
             all_g_item.setData(Qt.ItemDataRole.UserRole, None)
             self.col_genres_list.addItem(all_g_item)
             sel_g_row = 0
@@ -1060,7 +1114,7 @@ class TuneSyncMainWindow(QMainWindow):
             ]
             artists = sorted({(t.get("artist") or "").strip() for t in after_genre if (t.get("artist") or "").strip()})
             self.col_artists_list.clear()
-            all_ar_item = QListWidgetItem(f"Künstler ({len(artists)})")
+            all_ar_item = QListWidgetItem(f"{tr('col.all_artists')} ({len(artists)})")
             all_ar_item.setData(Qt.ItemDataRole.UserRole, None)
             self.col_artists_list.addItem(all_ar_item)
             sel_ar_row = 0
@@ -1079,7 +1133,7 @@ class TuneSyncMainWindow(QMainWindow):
             ]
             albums = sorted({(t.get("album") or "").strip() for t in after_artist if (t.get("album") or "").strip()})
             self.col_albums_list.clear()
-            all_al_item = QListWidgetItem(f"Alben ({len(albums)})")
+            all_al_item = QListWidgetItem(f"{tr('col.all_albums')} ({len(albums)})")
             all_al_item.setData(Qt.ItemDataRole.UserRole, None)
             self.col_albums_list.addItem(all_al_item)
             sel_al_row = 0
@@ -1226,7 +1280,7 @@ class TuneSyncMainWindow(QMainWindow):
 
     def reload_podcast_view(self) -> None:
         if self._podcast_display_style == "grid":
-            self.pod_header_lbl.setText("Podcasts")
+            self.pod_header_lbl.setText(tr("sidebar.podcasts"))
             self.pod_settings_bar.setVisible(False)
             pods = self.db.list_podcasts()
             q = self.search_box.text().strip().lower()
@@ -1264,7 +1318,7 @@ class TuneSyncMainWindow(QMainWindow):
                 self._current_podcast_id = None
                 self.pod_settings_bar.setVisible(False)
         else:
-            self.pod_header_lbl.setText("Podcasts")
+            self.pod_header_lbl.setText(tr("sidebar.podcasts"))
             self.pod_settings_bar.setVisible(False)
 
         eps = self.db.list_episodes(
@@ -1361,10 +1415,12 @@ class TuneSyncMainWindow(QMainWindow):
 
     def _update_download_indicators(self) -> None:
         active = self.download_mgr.active_count
+        has_jobs = len(self.download_mgr.list_jobs()) > 0
+        self.dl_activity_btn.setVisible(active > 0 or has_jobs)
         self.dl_activity_btn.setIcon(
             make_glyph_icon("download", "#007aff" if active > 0 else "#3a3a3c", 16)
         )
-        self.dl_activity_btn.setToolTip(f"Downloads ({active})" if active > 0 else "Downloads (Strg+J)")
+        self.dl_activity_btn.setToolTip(f"{tr('dl.title')} ({active})" if active > 0 else tr("tip.downloads"))
         self.bg_dl_bar.setVisible(active > 0)
         if active > 0:
             self.bg_dl_bar.setValue(self.download_mgr.overall_progress_percent())
@@ -1431,13 +1487,13 @@ class TuneSyncMainWindow(QMainWindow):
         track = self._displayed_tracks[row]
         menu = QMenu(self)
 
-        play_act = menu.addAction("Abspielen")
+        play_act = menu.addAction(tr("ctx.play"))
         play_act.triggered.connect(lambda: self._on_track_double_clicked(row, 0))
 
-        info_act = menu.addAction("Informationen…")
+        info_act = menu.addAction(tr("ctx.info"))
         info_act.triggered.connect(lambda: self._open_track_info(int(track["id"])))
 
-        pl_menu = menu.addMenu("Liste")
+        pl_menu = menu.addMenu(tr("ctx.add_to_playlist"))
         for pl in self.db.list_playlists():
             if pl.get("is_smart"):
                 continue
@@ -1445,14 +1501,14 @@ class TuneSyncMainWindow(QMainWindow):
             act = pl_menu.addAction(pl["name"])
             act.triggered.connect(lambda _chk=False, p_id=pid, t_id=int(track["id"]): self._add_to_playlist(p_id, t_id))
 
-        rate_menu = menu.addMenu("Wertung")
+        rate_menu = menu.addMenu(tr("ctx.rating"))
         for stars in range(0, 6):
             lbl = f"{stars} / 5" if stars else "—"
             act = rate_menu.addAction(lbl)
             act.triggered.connect(lambda _chk=False, s=stars, t_id=int(track["id"]): self._rate_track(t_id, s))
 
         menu.addSeparator()
-        del_act = menu.addAction("Entfernen")
+        del_act = menu.addAction(tr("ctx.delete"))
         del_act.triggered.connect(lambda: self._remove_track(int(track["id"])))
         menu.exec(self.tracks_table.viewport().mapToGlobal(pos))
 
@@ -1591,9 +1647,9 @@ class TuneSyncMainWindow(QMainWindow):
     def _import_files_dialog(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            "Importieren",
+            tr("menu.add_files"),
             str(Path.home()),
-            "Medien (*.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wav *.m4b *.mp4 *.m4v)",
+            "Media (*.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wav *.m4b *.mp4 *.m4v *.mov *.mkv *.avi *.webm)",
         )
         count = 0
         for f in files:
@@ -1642,6 +1698,52 @@ class TuneSyncMainWindow(QMainWindow):
     def open_equalizer_dialog(self) -> None:
         dlg = EqualizerDialog(self.db, self.player, parent=self)
         dlg.exec()
+
+    def open_settings_dialog(self) -> None:
+        dlg = SettingsDialog(self.db, parent=self)
+        dlg.language_changed.connect(self.retranslate_ui)
+        dlg.exec()
+
+    def retranslate_ui(self, _lang: Optional[str] = None) -> None:
+        """Aktualisiert sämtliche Menüs, Seitenleisten, Tabellenköpfe, Tooltips und Unterpanels live auf DE oder EN."""
+        self._build_menubar()
+        self.prev_btn.setToolTip(tr("tip.prev"))
+        self.play_btn.setToolTip(tr("tip.play_pause"))
+        self.next_btn.setToolTip(tr("tip.next"))
+        self.skip_back_btn.setToolTip(tr("tip.skip_back"))
+        self.skip_fwd_btn.setToolTip(tr("tip.skip_fwd"))
+        self.speed_btn.setToolTip(tr("tip.speed"))
+        self.vol_slider.setToolTip(tr("tip.volume"))
+        self.eq_btn.setToolTip(tr("tip.equalizer"))
+        self.mini_btn.setToolTip(tr("tip.miniplayer"))
+        self.dl_activity_btn.setToolTip(tr("tip.downloads"))
+        self.settings_btn.setToolTip(tr("tip.settings"))
+        self.search_box.setToolTip(tr("tip.search"))
+        self.add_source_btn.setToolTip(tr("sidebar.new"))
+        self.btn_col_browser.setToolTip(tr("tip.columns"))
+        self.btn_music_list.setToolTip(tr("tip.list_view"))
+        self.btn_music_grid.setToolTip(tr("tip.grid_view"))
+        self.clear_album_btn.setToolTip(tr("tip.back_albums"))
+        self.edit_smart_pl_btn.setToolTip(tr("tip.edit_rules"))
+        self.only_unplayed_chk.setToolTip(tr("tip.only_unplayed"))
+        self.btn_dl_ep.setToolTip(tr("tip.download_ep"))
+        self.btn_toggle_played.setToolTip(tr("tip.toggle_played"))
+
+        self.episodes_table.setHorizontalHeaderLabels(
+            ["", tr("col.episode"), tr("col.podcast"), tr("col.date"), tr("col.time"), ""]
+        )
+        self._update_media_table_headers()
+        self.device_page.retranslate_ui()
+        if self.device_page._device is not None:
+            self.device_page.load_device(self.device_page._device)
+
+        self.reload_sidebar()
+        if self._current_view_mode == "podcasts":
+            self.reload_podcast_view()
+        elif self._current_view_mode == "playlist" and self._current_playlist_id is not None:
+            self.show_playlist_view(self._current_playlist_id)
+        else:
+            self.show_media_view(self._current_view_mode)
 
     def open_cd_rip_dialog(self) -> None:
         detected_cd = self.library_mgr.detect_audio_cd_device() or "/dev/cdrom"

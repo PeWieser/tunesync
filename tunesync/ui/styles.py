@@ -151,10 +151,10 @@ QFrame#SidebarFooter {
     border-right: 1px solid #dcdce2;
 }
 
-/* Tabellen: Ruhig, ohne vertikale Gitterlinien */
+/* Tabellen: Klassische iTunes-Zebrastreifen (jede 2. Zeile dezent kühler abgesetzt) */
 QTableWidget {
     background-color: #ffffff;
-    alternate-background-color: #fafafa;
+    alternate-background-color: #f3f5f8;
     gridline-color: transparent;
     border: none;
     selection-background-color: #007aff;

@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.i18n import tr
 from ..core.podcasts import PodcastEngine
 from .icons import make_glyph_icon
 
@@ -82,7 +83,7 @@ class PodcastDirectoryDialog(QDialog):
         self._sub_worker: Optional[SubscribeWorker] = None
         self._results: list[dict[str, Any]] = []
 
-        self.setWindowTitle("Podcast abonnieren")
+        self.setWindowTitle(tr("pod_dlg.title"))
         self.resize(740, 480)
 
         layout = QVBoxLayout(self)

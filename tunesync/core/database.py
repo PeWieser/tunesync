@@ -163,6 +163,11 @@ class Database:
             )
             # Standard-Einstellungen initialisieren
             defaults = {
+                "ui_language": "de",
+                "api_key_tmdb": "",
+                "api_key_audiodb": "2",
+                "api_key_acoustid": "",
+                "api_key_googlebooks": "",
                 "podcast_download_dir": str(default_podcast_dir()),
                 "podcast_check_interval_min": "30",
                 "podcast_global_auto_download": "1",
@@ -178,7 +183,7 @@ class Database:
                     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                     (k, v),
                 )
-            # Schema-Migrationen (v1.1 & v1.2)
+            # Schema-Migrationen (v1.1 – v2.1)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(tracks)").fetchall()}
             if "artwork_path" not in cols:
                 conn.execute("ALTER TABLE tracks ADD COLUMN artwork_path TEXT DEFAULT ''")
@@ -186,6 +191,14 @@ class Database:
                 conn.execute("ALTER TABLE tracks ADD COLUMN lyrics TEXT DEFAULT ''")
             if "comment" not in cols:
                 conn.execute("ALTER TABLE tracks ADD COLUMN comment TEXT DEFAULT ''")
+            if "show_name" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN show_name TEXT DEFAULT ''")
+            if "season_number" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN season_number INTEGER DEFAULT 0")
+            if "episode_number" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN episode_number INTEGER DEFAULT 0")
+            if "episode_id" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN episode_id TEXT DEFAULT ''")
 
             dev_cols = {r["name"] for r in conn.execute("PRAGMA table_info(device_profiles)").fetchall()}
             if "two_way_status_sync" not in dev_cols:
@@ -194,6 +207,14 @@ class Database:
                 conn.execute("ALTER TABLE device_profiles ADD COLUMN transcode_for_device INTEGER DEFAULT 0")
             if "transcode_bitrate_kbps" not in dev_cols:
                 conn.execute("ALTER TABLE device_profiles ADD COLUMN transcode_bitrate_kbps INTEGER DEFAULT 192")
+            if "sync_videos" not in dev_cols:
+                conn.execute("ALTER TABLE device_profiles ADD COLUMN sync_videos INTEGER DEFAULT 1")
+            if "sync_videos_mode" not in dev_cols:
+                conn.execute("ALTER TABLE device_profiles ADD COLUMN sync_videos_mode TEXT DEFAULT 'all'")
+            if "sync_audiobooks" not in dev_cols:
+                conn.execute("ALTER TABLE device_profiles ADD COLUMN sync_audiobooks INTEGER DEFAULT 1")
+            if "sync_audiobooks_mode" not in dev_cols:
+                conn.execute("ALTER TABLE device_profiles ADD COLUMN sync_audiobooks_mode TEXT DEFAULT 'all'")
 
     @staticmethod
     def now_iso() -> str:
@@ -222,8 +243,10 @@ class Database:
                 INSERT INTO tracks (
                     file_path, title, artist, album, album_artist, genre,
                     track_number, year, duration_sec, bitrate_kbps, file_size,
-                    media_kind, artwork_path, checked, added_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    media_kind, artwork_path, lyrics, comment,
+                    show_name, season_number, episode_number, episode_id,
+                    checked, added_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(file_path) DO UPDATE SET
                     title = excluded.title,
                     artist = excluded.artist,
@@ -236,6 +259,10 @@ class Database:
                     bitrate_kbps = excluded.bitrate_kbps,
                     file_size = excluded.file_size,
                     media_kind = excluded.media_kind,
+                    show_name = CASE WHEN excluded.show_name != '' THEN excluded.show_name ELSE tracks.show_name END,
+                    season_number = CASE WHEN excluded.season_number > 0 THEN excluded.season_number ELSE tracks.season_number END,
+                    episode_number = CASE WHEN excluded.episode_number > 0 THEN excluded.episode_number ELSE tracks.episode_number END,
+                    episode_id = CASE WHEN excluded.episode_id != '' THEN excluded.episode_id ELSE tracks.episode_id END,
                     artwork_path = CASE WHEN excluded.artwork_path != '' THEN excluded.artwork_path ELSE tracks.artwork_path END
                 RETURNING id
                 """,
@@ -253,6 +280,12 @@ class Database:
                     int(meta.get("file_size") or 0),
                     meta.get("media_kind") or "music",
                     meta.get("artwork_path") or "",
+                    meta.get("lyrics") or "",
+                    meta.get("comment") or "",
+                    meta.get("show_name") or "",
+                    int(meta.get("season_number") or 0),
+                    int(meta.get("episode_number") or 0),
+                    meta.get("episode_id") or "",
                     int(meta.get("checked", 1)),
                     now,
                 ),
@@ -358,14 +391,16 @@ class Database:
             return dict(row) if row else None
 
     def update_track_metadata(self, track_id: int, fields: dict[str, Any]) -> None:
-        """Aktualisiert Titel-Informationen (Strg+I Dialog) in der SQLite-Datenbank."""
+        """Aktualisiert Titel-/Video-/Hörbuch-Metadaten (Strg+I Dialog) in der SQLite-Datenbank."""
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE tracks
                 SET title = ?, artist = ?, album = ?, album_artist = ?,
                     genre = ?, year = ?, track_number = ?, rating = ?,
+                    media_kind = CASE WHEN ? != '' THEN ? ELSE media_kind END,
                     lyrics = ?, comment = ?,
+                    show_name = ?, season_number = ?, episode_number = ?, episode_id = ?,
                     artwork_path = CASE WHEN ? != '' THEN ? ELSE artwork_path END
                 WHERE id = ?
                 """,
@@ -378,8 +413,14 @@ class Database:
                     int(fields.get("year") or 0),
                     int(fields.get("track_number") or 0),
                     max(0, min(5, int(fields.get("rating") or 0))),
+                    fields.get("media_kind") or "",
+                    fields.get("media_kind") or "",
                     fields.get("lyrics") or "",
                     fields.get("comment") or "",
+                    fields.get("show_name") or "",
+                    int(fields.get("season_number") or 0),
+                    int(fields.get("episode_number") or 0),
+                    fields.get("episode_id") or "",
                     fields.get("artwork_path") or "",
                     fields.get("artwork_path") or "",
                     track_id,
@@ -801,6 +842,10 @@ class Database:
                     sync_music = ?,
                     sync_music_mode = ?,
                     selected_playlists_json = ?,
+                    sync_videos = ?,
+                    sync_videos_mode = ?,
+                    sync_audiobooks = ?,
+                    sync_audiobooks_mode = ?,
                     sync_podcasts = ?,
                     sync_podcasts_mode = ?,
                     selected_podcasts_json = ?,
@@ -816,6 +861,10 @@ class Database:
                     1 if profile.get("sync_music", True) else 0,
                     profile.get("sync_music_mode", "all"),
                     json.dumps(profile.get("selected_playlists", [])),
+                    1 if profile.get("sync_videos", True) else 0,
+                    profile.get("sync_videos_mode", "all"),
+                    1 if profile.get("sync_audiobooks", True) else 0,
+                    profile.get("sync_audiobooks_mode", "all"),
                     1 if profile.get("sync_podcasts", True) else 0,
                     profile.get("sync_podcasts_mode", "unplayed"),
                     json.dumps(profile.get("selected_podcasts", [])),

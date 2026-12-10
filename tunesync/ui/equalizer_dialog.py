@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.database import Database
+from ..core.i18n import tr
 from ..core.player import EQ_BAND_LABELS, ITUNES_EQ_PRESETS, AudioPlayerBackend
 from .icons import make_glyph_icon
 
@@ -35,7 +36,7 @@ class EqualizerDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self.player = player
-        self.setWindowTitle("Equalizer")
+        self.setWindowTitle(tr("eq.title"))
         self.resize(600, 325)
 
         root = QVBoxLayout(self)
@@ -46,14 +47,14 @@ class EqualizerDialog(QDialog):
         self.preset_combo = QComboBox(self)
         for name in ITUNES_EQ_PRESETS:
             self.preset_combo.addItem(name, name)
-        self.preset_combo.addItem("Eigenes", "Custom")
+        self.preset_combo.addItem(tr("eq.custom"), "Custom")
         self.preset_combo.currentIndexChanged.connect(self._on_preset_selected)
         top_row.addWidget(self.preset_combo, 1)
 
         reset_btn = QPushButton(self)
         reset_btn.setObjectName("IconBtn")
         reset_btn.setIcon(make_glyph_icon("restore", "#3a3a3c", 15))
-        reset_btn.setToolTip("Auf 0 dB zurücksetzen")
+        reset_btn.setToolTip(tr("eq.reset"))
         reset_btn.clicked.connect(self._reset_flat)
         top_row.addWidget(reset_btn)
         root.addLayout(top_row)

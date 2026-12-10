@@ -18,7 +18,7 @@ from .database import Database, default_data_dir
 
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wav"}
 AUDIOBOOK_EXTENSIONS = {".m4b"}
-VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov"}
+VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm"}
 ALL_MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | AUDIOBOOK_EXTENSIONS | VIDEO_EXTENSIONS
 
 # Formate, die klassische iPods / Standard-Apple-Parser nicht direkt mögen und bei Bedarf per FFmpeg konvertiert werden
@@ -133,8 +133,8 @@ def extract_media_metadata(file_path: Path | str, artwork_dir: Optional[Path] = 
     meta: dict[str, Any] = {
         "file_path": str(p),
         "title": p.stem,
-        "artist": "Unbekannter Künstler",
-        "album": "Unbekanntes Album",
+        "artist": "Unbekannter Künstler" if kind != "video" else "",
+        "album": "Unbekanntes Album" if kind != "video" else "",
         "album_artist": "",
         "genre": "",
         "track_number": 0,
@@ -146,6 +146,10 @@ def extract_media_metadata(file_path: Path | str, artwork_dir: Optional[Path] = 
         "artwork_path": "",
         "lyrics": "",
         "comment": "",
+        "show_name": "",
+        "season_number": 0,
+        "episode_number": 0,
+        "episode_id": "",
     }
 
     try:
@@ -213,10 +217,95 @@ def extract_media_metadata(file_path: Path | str, artwork_dir: Optional[Path] = 
         lyr, cmt = _extract_lyrics_and_comment(raw)
         meta["lyrics"] = lyr
         meta["comment"] = cmt
+
+        # TV-/Film-Metadaten (MP4 tvsh/tvsn/tves/tven/desc oder FFprobe für MKV/MOV/AVI/MP4)
+        if isinstance(raw, MP4) and raw.tags:
+            t = raw.tags
+            if t.get("tvsh"):
+                meta["show_name"] = _first_str(t.get("tvsh"))
+            if t.get("tvsn"):
+                meta["season_number"] = int(t["tvsn"][0]) if t["tvsn"] else 0
+            if t.get("tves"):
+                meta["episode_number"] = int(t["tves"][0]) if t["tves"] else 0
+            if t.get("tven"):
+                meta["episode_id"] = _first_str(t.get("tven"))
+            if not meta["lyrics"] and (t.get("desc") or t.get("ldes")):
+                meta["lyrics"] = _first_str(t.get("ldes") or t.get("desc"))
+
+        if kind == "video":
+            _enrich_video_via_ffprobe_and_filename(p, meta)
     except Exception:
         pass
 
     return meta
+
+
+def _enrich_video_via_ffprobe_and_filename(p: Path, meta: dict[str, Any]) -> None:
+    """Liest FFprobe-Container-Tags (wie PeWieser/videometaeditor) und ergänzt fehlende Werte aus dem Dateinamen."""
+    import json as _json
+    from .metadata_fetcher import guess_video_info_from_filename
+
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe and p.is_file():
+        try:
+            proc = subprocess.run(
+                [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", str(p)],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                fmt = (_json.loads(proc.stdout) or {}).get("format") or {}
+                if not meta["duration_sec"] and fmt.get("duration"):
+                    meta["duration_sec"] = float(fmt["duration"])
+                if not meta["bitrate_kbps"] and fmt.get("bit_rate"):
+                    meta["bitrate_kbps"] = int(int(fmt["bit_rate"]) / 1000)
+                ftags = {str(k).lower(): str(v) for k, v in (fmt.get("tags") or {}).items()}
+                if ftags.get("title") and meta["title"] == p.stem:
+                    meta["title"] = ftags["title"]
+                if ftags.get("artist") and not meta["artist"]:
+                    meta["artist"] = ftags["artist"]
+                if ftags.get("genre") and not meta["genre"]:
+                    meta["genre"] = ftags["genre"]
+                if ftags.get("date") and not meta["year"]:
+                    meta["year"] = _parse_int_prefix(ftags["date"])
+                if (ftags.get("synopsis") or ftags.get("description")) and not meta["lyrics"]:
+                    meta["lyrics"] = ftags.get("synopsis") or ftags.get("description") or ""
+                if ftags.get("comment") and not meta["comment"]:
+                    meta["comment"] = ftags["comment"]
+                if ftags.get("show") and not meta["show_name"]:
+                    meta["show_name"] = ftags["show"]
+                if ftags.get("season_number") and not meta["season_number"]:
+                    meta["season_number"] = _parse_int_prefix(ftags["season_number"])
+                if ftags.get("episode_sort") and not meta["episode_number"]:
+                    meta["episode_number"] = _parse_int_prefix(ftags["episode_sort"])
+                if ftags.get("episode_id") and not meta["episode_id"]:
+                    meta["episode_id"] = ftags["episode_id"]
+        except Exception:
+            pass
+
+    guess = guess_video_info_from_filename(p)
+    if meta["title"] == p.stem and guess.get("title"):
+        meta["title"] = guess["title"]
+    if not meta["year"] and guess.get("year"):
+        meta["year"] = int(guess["year"])
+    if not meta["show_name"] and guess.get("show_name"):
+        meta["show_name"] = str(guess["show_name"])
+    if not meta["season_number"] and guess.get("season_number"):
+        meta["season_number"] = int(guess["season_number"])
+    if not meta["episode_number"] and guess.get("episode_number"):
+        meta["episode_number"] = int(guess["episode_number"])
+    if not meta["episode_id"] and guess.get("episode_id"):
+        meta["episode_id"] = str(guess["episode_id"])
+    if meta["show_name"] and not meta["album"]:
+        meta["album"] = (
+            f"{meta['show_name']} · S{meta['season_number']:02d}"
+            if meta["season_number"] > 0
+            else meta["show_name"]
+        )
+    if meta["show_name"] and not meta["artist"]:
+        meta["artist"] = meta["show_name"]
 
 
 def write_media_metadata(
@@ -248,6 +337,11 @@ def write_media_metadata(
     year = int(fields.get("year") or 0)
     lyrics = str(fields.get("lyrics", "")).strip()
     comment = str(fields.get("comment", "")).strip()
+    show_name = str(fields.get("show_name", "")).strip()
+    season_no = int(fields.get("season_number") or 0)
+    episode_no = int(fields.get("episode_number") or 0)
+    episode_id = str(fields.get("episode_id", "")).strip()
+    media_kind = str(fields.get("media_kind", "")).strip()
 
     try:
         if ext == ".mp3":
@@ -289,24 +383,56 @@ def write_media_metadata(
             return True
 
         if ext in {".m4a", ".m4b", ".mp4", ".m4v"}:
-            mp4 = MP4(str(p))
-            if mp4.tags is None:
-                mp4.add_tags()
-            t = mp4.tags
-            t["\xa9nam"] = [title] if title else []
-            t["\xa9ART"] = [artist] if artist else []
-            t["\xa9alb"] = [album] if album else []
-            t["aART"] = [album_artist] if album_artist else []
-            t["\xa9gen"] = [genre] if genre else []
-            t["trkn"] = [(track_no, 0)] if track_no > 0 else []
-            t["\xa9day"] = [str(year)] if year > 0 else []
-            t["\xa9lyr"] = [lyrics] if lyrics else []
-            t["\xa9cmt"] = [comment] if comment else []
-            if cover_bytes:
-                img_fmt = MP4Cover.FORMAT_PNG if cover_mime == "image/png" else MP4Cover.FORMAT_JPEG
-                t["covr"] = [MP4Cover(cover_bytes, imageformat=img_fmt)]
-            mp4.save()
-            return True
+            try:
+                mp4 = MP4(str(p))
+                if mp4.tags is None:
+                    mp4.add_tags()
+                t = mp4.tags
+                if title:
+                    t["\xa9nam"] = [title]
+                if artist:
+                    t["\xa9ART"] = [artist]
+                if album:
+                    t["\xa9alb"] = [album]
+                if album_artist:
+                    t["aART"] = [album_artist]
+                if genre:
+                    t["\xa9gen"] = [genre]
+                if track_no > 0:
+                    t["trkn"] = [(track_no, 0)]
+                if year > 0:
+                    t["\xa9day"] = [str(year)]
+                if lyrics:
+                    t["\xa9lyr"] = [lyrics]
+                    if media_kind == "video" or ext in {".mp4", ".m4v"}:
+                        t["desc"] = [lyrics[:255]]
+                        t["ldes"] = [lyrics]
+                if comment:
+                    t["\xa9cmt"] = [comment]
+                if show_name:
+                    t["tvsh"] = [show_name]
+                if season_no > 0:
+                    t["tvsn"] = [season_no]
+                if episode_no > 0:
+                    t["tves"] = [episode_no]
+                if episode_id:
+                    t["tven"] = [episode_id]
+                if media_kind == "video" or ext in {".mp4", ".m4v"}:
+                    # Apple-stik Media Kind: 10 = TV Show, 9 = Movie
+                    t["stik"] = [10 if (show_name or season_no > 0) else 9]
+                elif media_kind == "audiobook" or ext == ".m4b":
+                    t["stik"] = [2]
+                if cover_bytes:
+                    img_fmt = MP4Cover.FORMAT_PNG if cover_mime == "image/png" else MP4Cover.FORMAT_JPEG
+                    t["covr"] = [MP4Cover(cover_bytes, imageformat=img_fmt)]
+                mp4.save()
+                return True
+            except Exception:
+                # Fallback auf verlustfreies FFmpeg-Remuxing (wie PeWieser/videometaeditor)
+                return write_video_metadata_ffmpeg(p, fields, new_cover_path)
+
+        if ext in {".mkv", ".mov", ".avi", ".webm"}:
+            return write_video_metadata_ffmpeg(p, fields, new_cover_path)
 
         if ext == ".flac":
             fl = FLAC(str(p))
@@ -350,6 +476,77 @@ def write_media_metadata(
             return True
     except Exception:
         return False
+    return False
+
+
+def write_video_metadata_ffmpeg(
+    file_path: Path | str,
+    fields: dict[str, Any],
+    new_cover_path: Optional[Path | str] = None,
+) -> bool:
+    """
+    Verlustfreies FFmpeg-Metadaten-Remuxing nach Vorbild von PeWieser/videometaeditor:
+    Schreibt nur nicht-leere Metadatenfelder (`title`, `artist`, `genre`, `date`, `synopsis`,
+    `description`, `comment`, `show`, `season_number`, `episode_sort`, `episode_id`) und bettet
+    bei MP4/MOV/MKV optional das Poster als `attached_pic` / Anhang ein.
+    """
+    p = Path(file_path)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not p.is_file():
+        return False
+
+    ext = p.suffix.lower()
+    tmp_out = p.with_name(f".{p.stem}.tunesync_meta{ext}")
+
+    cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", str(p)]
+    has_cover = bool(new_cover_path and Path(new_cover_path).is_file())
+
+    if has_cover and ext in {".mp4", ".m4v", ".mov"}:
+        cmd += ["-i", str(new_cover_path), "-map", "0:v:0?", "-map", "0:a?", "-map", "0:s?", "-map", "1:v:0"]
+        cmd += ["-c", "copy", "-disposition:v:1", "attached_pic"]
+    elif has_cover and ext == ".mkv":
+        mime = "image/png" if str(new_cover_path).lower().endswith(".png") else "image/jpeg"
+        cmd += [
+            "-map", "0",
+            "-c", "copy",
+            "-attach", str(new_cover_path),
+            "-metadata:s:t", f"mimetype={mime}",
+            "-metadata:s:t", f"filename=cover{Path(str(new_cover_path)).suffix.lower()}",
+        ]
+    else:
+        cmd += ["-map", "0", "-c", "copy"]
+
+    cmd += ["-map_metadata", "0"]
+
+    meta_pairs = {
+        "title": str(fields.get("title") or "").strip(),
+        "artist": str(fields.get("artist") or "").strip(),
+        "album": str(fields.get("album") or "").strip(),
+        "genre": str(fields.get("genre") or "").strip(),
+        "date": str(int(fields.get("year") or 0)) if int(fields.get("year") or 0) > 0 else "",
+        "description": str(fields.get("lyrics") or "").strip(),
+        "synopsis": str(fields.get("lyrics") or "").strip(),
+        "comment": str(fields.get("comment") or "").strip(),
+        "show": str(fields.get("show_name") or "").strip(),
+        "season_number": str(int(fields.get("season_number") or 0))
+        if int(fields.get("season_number") or 0) > 0
+        else "",
+        "episode_sort": str(int(fields.get("episode_number") or 0))
+        if int(fields.get("episode_number") or 0) > 0
+        else "",
+        "episode_id": str(fields.get("episode_id") or "").strip(),
+    }
+    # Niemals leere Felder schreiben (würde vorhandene Werte löschen)
+    for k, v in meta_pairs.items():
+        if v:
+            cmd += ["-metadata", f"{k}={v}"]
+
+    cmd.append(str(tmp_out))
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    if res.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
+        tmp_out.replace(p)
+        return True
+    tmp_out.unlink(missing_ok=True)
     return False
 
 

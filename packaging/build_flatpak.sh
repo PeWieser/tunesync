@@ -11,7 +11,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 WORK_DIR="${FLATPAK_WORK_DIR:-/tmp/tunesync-flatpak-build}"
 BUILD_DIR="${WORK_DIR}/build-dir"
 REPO_DIR="${WORK_DIR}/repo"
-OUT_BUNDLE="${1:-${PROJECT_ROOT}/TuneSync-2.0.0.flatpak}"
+OUT_BUNDLE="${1:-${PROJECT_ROOT}/TuneSync-2.1.0.flatpak}"
 
 if ! command -v flatpak >/dev/null 2>&1 || ! command -v flatpak-builder >/dev/null 2>&1; then
   echo "Fehler: 'flatpak' und 'flatpak-builder' werden benötigt."

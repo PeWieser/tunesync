@@ -342,11 +342,11 @@ class AppleDeviceManager:
         if profile["sync_music"]:
             mode = profile["sync_music_mode"]
             if mode == "all":
-                tracks = self.db.list_tracks()
+                tracks.extend(self.db.list_tracks(media_kind="music"))
                 for pl in self.db.list_playlists():
                     playlists_to_export.append((pl["name"], self.db.list_tracks(playlist_id=int(pl["id"]))))
             elif mode == "checked":
-                tracks = self.db.list_tracks(only_checked=True)
+                tracks.extend(self.db.list_tracks(media_kind="music", only_checked=True))
             elif mode == "selected_playlists":
                 sel_ids = set(json.loads(profile.get("selected_playlists_json") or "[]"))
                 seen_ids: set[int] = set()
@@ -358,6 +358,32 @@ class AppleDeviceManager:
                             if int(t["id"]) not in seen_ids:
                                 seen_ids.add(int(t["id"]))
                                 tracks.append(t)
+
+        # Filme & Videos (eigenständige iTunes-Medienkategorie)
+        if profile.get("sync_videos", 1):
+            v_mode = profile.get("sync_videos_mode", "all")
+            v_tracks = self.db.list_tracks(
+                media_kind="video",
+                only_checked=(v_mode == "checked"),
+            )
+            existing_ids = {int(t["id"]) for t in tracks}
+            for vt in v_tracks:
+                if int(vt["id"]) not in existing_ids:
+                    tracks.append(vt)
+                    existing_ids.add(int(vt["id"]))
+
+        # Hörbücher (eigenständige iTunes-Medienkategorie)
+        if profile.get("sync_audiobooks", 1):
+            ab_mode = profile.get("sync_audiobooks_mode", "all")
+            ab_tracks = self.db.list_tracks(
+                media_kind="audiobook",
+                only_checked=(ab_mode == "checked"),
+            )
+            existing_ids = {int(t["id"]) for t in tracks}
+            for abt in ab_tracks:
+                if int(abt["id"]) not in existing_ids:
+                    tracks.append(abt)
+                    existing_ids.add(int(abt["id"]))
 
         episodes: list[dict[str, Any]] = []
         if profile["sync_podcasts"]:
@@ -632,11 +658,12 @@ class AppleDeviceManager:
 
             sync_root = mount_dir / "TuneSync"
             music_root = sync_root / "Music"
+            movies_root = sync_root / "Movies"
+            audiobooks_root = sync_root / "Audiobooks"
             podcast_root = sync_root / "Podcasts"
             playlist_root = sync_root / "Playlists"
-            music_root.mkdir(parents=True, exist_ok=True)
-            podcast_root.mkdir(parents=True, exist_ok=True)
-            playlist_root.mkdir(parents=True, exist_ok=True)
+            for rdir in (music_root, movies_root, audiobooks_root, podcast_root, playlist_root):
+                rdir.mkdir(parents=True, exist_ok=True)
 
             tracks = plan["tracks"]
             episodes = plan["episodes"]
@@ -656,14 +683,21 @@ class AppleDeviceManager:
                     progress_cb(step, total_steps, f"Musik: {t['title']}")
                 if not src.is_file():
                     continue
-                needs_conv = do_transcode and src.suffix.lower() in TRANSCODE_SOURCE_EXTENSIONS
+                mkind = t.get("media_kind") or "music"
+                needs_conv = mkind != "video" and do_transcode and src.suffix.lower() in TRANSCODE_SOURCE_EXTENSIONS
                 target_name = src.with_suffix(".mp3").name if needs_conv and shutil.which("ffmpeg") else src.name
-                dest = (
-                    music_root
-                    / _safe_rel_name(t.get("artist") or "Unknown")
-                    / _safe_rel_name(t.get("album") or "Unknown")
-                    / target_name
-                )
+                if mkind == "video":
+                    sub_folder = _safe_rel_name(t.get("show_name") or t.get("album") or "")
+                    dest = (movies_root / sub_folder / target_name) if sub_folder and sub_folder != "Unknown" else (movies_root / target_name)
+                elif mkind == "audiobook":
+                    dest = audiobooks_root / _safe_rel_name(t.get("artist") or "Author") / target_name
+                else:
+                    dest = (
+                        music_root
+                        / _safe_rel_name(t.get("artist") or "Unknown")
+                        / _safe_rel_name(t.get("album") or "Unknown")
+                        / target_name
+                    )
                 if not dest.exists() or (not needs_conv and dest.stat().st_size != src.stat().st_size):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     if needs_conv:
@@ -680,13 +714,18 @@ class AppleDeviceManager:
                 synced_track_manifest.append((int(t["id"]), str(dest.relative_to(sync_root))))
                 synced_track_pairs.append((t, dest))
 
-            # Nicht mehr ausgewählte Musik vom Gerät entfernen
-            if profile["sync_music"]:
-                for existing in list(music_root.rglob("*")):
-                    if existing.is_file() and existing not in expected_music_files:
-                        existing.unlink(missing_ok=True)
-                        removed += 1
-                self.db.replace_device_synced_items(device.udid, "track", synced_track_manifest)
+            # Nicht mehr ausgewählte Medien vom Gerät entfernen
+            for flag_key, rdir in (
+                ("sync_music", music_root),
+                ("sync_videos", movies_root),
+                ("sync_audiobooks", audiobooks_root),
+            ):
+                if profile.get(flag_key, 1):
+                    for existing in list(rdir.rglob("*")):
+                        if existing.is_file() and existing not in expected_music_files:
+                            existing.unlink(missing_ok=True)
+                            removed += 1
+            self.db.replace_device_synced_items(device.udid, "track", synced_track_manifest)
 
             # M3U8 Playlists schreiben
             for existing_pl in playlist_root.glob("*.m3u8"):
