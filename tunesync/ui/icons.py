@@ -372,3 +372,81 @@ def make_device_hero_pixmap(device_class: str, size: int = 44) -> QPixmap:
         p.drawLine(QPointF(s * 0.44, s * 0.22), QPointF(s * 0.56, s * 0.22))
     p.end()
     return pix
+
+
+def make_itunes_device_illustration(device_class: str, width: int = 86, height: int = 136) -> QPixmap:
+    """Zeichnet eine detaillierte, realistische iPhone-/iPod-Illustration wie in der originalen iTunes-Geräteübersicht."""
+    from PyQt6.QtGui import QLinearGradient
+
+    pix = QPixmap(width, height)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    w = float(width)
+    h = float(height)
+
+    if device_class == "ipod_classic":
+        body = QRectF(w * 0.12, h * 0.05, w * 0.76, h * 0.90)
+        grad = QLinearGradient(body.topLeft(), body.bottomRight())
+        grad.setColorAt(0.0, QColor("#e9eaee"))
+        grad.setColorAt(0.5, QColor("#d6d8df"))
+        grad.setColorAt(1.0, QColor("#b8bbc4"))
+        p.setPen(QPen(QColor("#8e919a"), 1.4))
+        p.setBrush(grad)
+        p.drawRoundedRect(body, 11, 11)
+
+        scr = QRectF(w * 0.20, h * 0.11, w * 0.60, h * 0.31)
+        sgrad = QLinearGradient(scr.topLeft(), scr.bottomLeft())
+        sgrad.setColorAt(0.0, QColor("#2c3e58"))
+        sgrad.setColorAt(1.0, QColor("#182232"))
+        p.setPen(QPen(QColor("#484a52"), 1.0))
+        p.setBrush(sgrad)
+        p.drawRoundedRect(scr, 3.5, 3.5)
+
+        wheel = QRectF(w * 0.23, h * 0.49, w * 0.54, w * 0.54)
+        p.setPen(QPen(QColor("#a8abb5"), 1.1))
+        p.setBrush(QColor("#fcfcfd"))
+        p.drawEllipse(wheel)
+        center = QRectF(w * 0.40, h * 0.49 + w * 0.17, w * 0.20, w * 0.20)
+        p.setBrush(grad)
+        p.drawEllipse(center)
+    else:
+        # Modernes iPhone / iPad im iTunes-Summary-Stil
+        outer = QRectF(w * 0.13, h * 0.04, w * 0.74, h * 0.92)
+        frame_grad = QLinearGradient(outer.topLeft(), outer.bottomRight())
+        frame_grad.setColorAt(0.0, QColor("#43454c"))
+        frame_grad.setColorAt(1.0, QColor("#1f2024"))
+        p.setPen(QPen(QColor("#6d7079"), 1.3))
+        p.setBrush(frame_grad)
+        p.drawRoundedRect(outer, 13, 13)
+
+        screen = QRectF(w * 0.175, h * 0.072, w * 0.65, h * 0.856)
+        wall = QLinearGradient(screen.topLeft(), screen.bottomRight())
+        wall.setColorAt(0.0, QColor("#1e6fff"))
+        wall.setColorAt(0.55, QColor("#5856d6"))
+        wall.setColorAt(1.0, QColor("#141a2e"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(wall)
+        p.drawRoundedRect(screen, 10, 10)
+
+        # Dynamic Island
+        island = QRectF(w * 0.37, h * 0.095, w * 0.26, h * 0.032)
+        p.setBrush(QColor("#0b0c0f"))
+        p.drawRoundedRect(island, 2.5, 2.5)
+
+        # Dezente App-Kacheln auf dem Homescreen
+        p.setBrush(QColor(255, 255, 255, 58))
+        for row_i in range(3):
+            for col_i in range(3):
+                rx = w * 0.235 + col_i * (w * 0.19)
+                ry = h * 0.19 + row_i * (h * 0.125)
+                p.drawRoundedRect(QRectF(rx, ry, w * 0.135, w * 0.135), 3, 3)
+
+        # Home-Indikator unten
+        p.setBrush(QColor(255, 255, 255, 165))
+        p.drawRoundedRect(QRectF(w * 0.36, h * 0.895, w * 0.28, 2.2), 1.1, 1.1)
+
+    p.end()
+    return pix
+

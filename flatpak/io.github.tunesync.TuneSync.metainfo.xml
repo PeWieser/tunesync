@@ -33,6 +33,11 @@
     <binary>tunesync</binary>
   </provides>
   <releases>
+    <release version="2.2.0" date="2026-12-09">
+      <description>
+        <p>Authentic iTunes device summary screen with segmented capacity bar, multi-cover and multi-language API metadata picker, rounded modern dropdowns and spinboxes, and WCAG 2.1 AA accessibility &amp; geometry audit.</p>
+      </description>
+    </release>
     <release version="2.1.0" date="2026-12-09">
       <description>
         <p>Classic iTunes alternating row stripes, unified media and device hierarchy, bilingual UI (German and English), and integrated online metadata and artwork fetching via TMDB, MusicBrainz, TheAudioDB, OpenLibrary, Google Books, and Apple Search with lossless FFmpeg video remuxing.</p>

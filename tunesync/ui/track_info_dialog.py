@@ -1,7 +1,7 @@
-"""Metadaten- & Cover-Editor (Strg+I) mit integriertem Online-Abruf (wie PeWieser/videometaeditor):
-- Musik: MusicBrainz + Cover Art Archive, TheAudioDB, Apple/iTunes Search
-- Filme & Serien: TMDB (inkl. Dateinamen-Erkennung S01E02, Staffel/Folge & verlustfreiem FFmpeg-Schreiben)
-- Hörbücher: OpenLibrary, Google Books, Apple Books"""
+"""Metadaten- & Cover-Editor (Strg+I) mit integriertem Online-Abruf, Sprachwahl & Multi-Cover-Galerie:
+- Filme & Serien: TMDB (Sprachauswahl Systemsprache / DE / EN / FR / ES / IT / JA …, Poster-Galerie inkl. textloser & mehrsprachiger Cover, Dateinamen-Erkennung S01E02 & verlustfreies FFmpeg-Schreiben)
+- Musik: MusicBrainz + Cover Art Archive (mehrere Release-/Booklet-Cover), TheAudioDB, Apple/iTunes Search
+- Hörbücher: OpenLibrary (Edition-Cover), Google Books (Sprachfilter), Apple Books."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -17,6 +18,8 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -32,6 +35,8 @@ from ..core.database import Database
 from ..core.i18n import tr
 from ..core.library import MediaLibraryManager
 from ..core.metadata_fetcher import (
+    METADATA_LANGUAGE_OPTIONS,
+    CoverOption,
     MetadataCandidate,
     MetadataFetcher,
     guess_video_info_from_filename,
@@ -51,6 +56,7 @@ class MetadataSearchWorker(QThread):
         query: str,
         season: int = 0,
         episode: int = 0,
+        language: str = "auto",
     ) -> None:
         super().__init__()
         self.fetcher = fetcher
@@ -58,11 +64,16 @@ class MetadataSearchWorker(QThread):
         self.query = query
         self.season = season
         self.episode = episode
+        self.language = language
 
     def run(self) -> None:
         try:
             res = self.fetcher.search_by_source(
-                self.source_key, self.query, season=self.season, episode=self.episode
+                self.source_key,
+                self.query,
+                season=self.season,
+                episode=self.episode,
+                language=self.language,
             )
             self.results_ready.emit(res)
         except ValueError as exc:
@@ -72,6 +83,31 @@ class MetadataSearchWorker(QThread):
                 self.error_occurred.emit(str(exc))
         except Exception as exc:
             self.error_occurred.emit(str(exc))
+
+
+class CoverGalleryWorker(QThread):
+    """Lädt für den ausgewählten Treffer alle verfügbaren Cover-Varianten (inkl. Vorschaubilder)."""
+
+    gallery_ready = pyqtSignal(list)
+
+    def __init__(
+        self,
+        fetcher: MetadataFetcher,
+        candidate: MetadataCandidate,
+        language: str = "auto",
+    ) -> None:
+        super().__init__()
+        self.fetcher = fetcher
+        self.candidate = candidate
+        self.language = language
+
+    def run(self) -> None:
+        opts = self.fetcher.fetch_cover_options_for_candidate(self.candidate, language=self.language, max_covers=8)
+        resolved: list[tuple[CoverOption, str]] = []
+        for opt in opts:
+            p = self.fetcher.download_cover_to_cache(opt.thumb_url or opt.url)
+            resolved.append((opt, str(p) if p else ""))
+        self.gallery_ready.emit(resolved)
 
 
 class CoverDownloadWorker(QThread):
@@ -102,8 +138,10 @@ class TrackInfoDialog(QDialog):
         self.lib_mgr = lib_mgr
         self.track_id = track_id
         self.selected_cover_path: Optional[str] = None
+        self.selected_remote_cover_url: str = ""
         self.fetcher = MetadataFetcher(db)
         self._search_worker: Optional[MetadataSearchWorker] = None
+        self._gallery_worker: Optional[CoverGalleryWorker] = None
         self._cov_worker: Optional[CoverDownloadWorker] = None
         self._candidates: list[MetadataCandidate] = []
 
@@ -112,7 +150,7 @@ class TrackInfoDialog(QDialog):
             raise ValueError(f"Track {track_id} existiert nicht.")
 
         self.setWindowTitle(str(self.track.get("title") or "Info"))
-        self.resize(580, 500)
+        self.resize(640, 590)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 14)
@@ -129,10 +167,10 @@ class TrackInfoDialog(QDialog):
         hdr_txt = QVBoxLayout()
         hdr_txt.setSpacing(2)
         self.hdr_title = QLabel(f"<b>{self.track.get('title') or ''}</b>", self)
-        self.hdr_title.setStyleSheet("font-size: 14px;")
+        self.hdr_title.setStyleSheet("font-size: 14px; color: #1d1d1f;")
         sub_parts = [p for p in (self.track.get("artist"), self.track.get("album")) if p]
         self.hdr_sub = QLabel(" · ".join(sub_parts), self)
-        self.hdr_sub.setStyleSheet("color: #6e6e73; font-size: 12px;")
+        self.hdr_sub.setStyleSheet("color: #545458; font-size: 12px;")
         hdr_txt.addWidget(self.hdr_title)
         hdr_txt.addWidget(self.hdr_sub)
         hdr.addLayout(hdr_txt, 1)
@@ -140,7 +178,7 @@ class TrackInfoDialog(QDialog):
         # Schnell-Sprung auf Online-Abruf (Zauberstab)
         self.quick_fetch_btn = QPushButton(self)
         self.quick_fetch_btn.setObjectName("IconBtn")
-        self.quick_fetch_btn.setIcon(make_glyph_icon("wand", "#007aff", 16))
+        self.quick_fetch_btn.setIcon(make_glyph_icon("wand", "#0066d6", 16))
         self.quick_fetch_btn.setIconSize(QSize(16, 16))
         self.quick_fetch_btn.setToolTip(tr("info.tab_fetch"))
         self.quick_fetch_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
@@ -156,7 +194,7 @@ class TrackInfoDialog(QDialog):
         det_tab = QWidget(self)
         det_lay = QVBoxLayout(det_tab)
         det_lay.setContentsMargins(12, 12, 12, 12)
-        det_lay.setSpacing(7)
+        det_lay.setSpacing(8)
 
         self.title_edit = QLineEdit(str(self.track.get("title") or ""), det_tab)
         self.title_edit.setPlaceholderText(tr("info.title"))
@@ -186,13 +224,14 @@ class TrackInfoDialog(QDialog):
         self.episode_spin.setValue(int(self.track.get("episode_number") or 0))
         self.episode_id_edit = QLineEdit(str(self.track.get("episode_id") or ""), self.video_meta_widget)
         self.episode_id_edit.setPlaceholderText(tr("info.episode_id"))
-        self.episode_id_edit.setFixedWidth(96)
+        self.episode_id_edit.setFixedWidth(104)
         vm_lay.addWidget(self.show_edit, 2)
         vm_lay.addWidget(self.season_spin)
         vm_lay.addWidget(self.episode_spin)
         vm_lay.addWidget(self.episode_id_edit)
 
         meta_row = QHBoxLayout()
+        meta_row.setSpacing(6)
         self.track_no_spin = QSpinBox(det_tab)
         self.track_no_spin.setRange(0, 999)
         self.track_no_spin.setPrefix("# ")
@@ -237,13 +276,14 @@ class TrackInfoDialog(QDialog):
         t_info = self.tabs.addTab(det_tab, make_glyph_icon("info", "#3a3a3c", 16), "")
         self.tabs.setTabToolTip(t_info, tr("info.tab_details"))
 
-        # ---------------- Tab 2: Online-Metadaten (TMDB / Musik / Hörbücher) ----------------
+        # ---------------- Tab 2: Online-Metadaten (Sprachwahl + Cover-Auswahl) ----------------
         fetch_tab = QWidget(self)
         flay = QVBoxLayout(fetch_tab)
         flay.setContentsMargins(12, 12, 12, 12)
         flay.setSpacing(8)
 
         src_row = QHBoxLayout()
+        src_row.setSpacing(6)
         self.source_combo = QComboBox(fetch_tab)
         self.source_combo.addItem(make_glyph_icon("video", "#3a3a3c", 14), tr("info.fetch_source_tmdb_movie"), "tmdb_movie")
         self.source_combo.addItem(make_glyph_icon("video", "#3a3a3c", 14), tr("info.fetch_source_tmdb_tv"), "tmdb_tv")
@@ -254,6 +294,12 @@ class TrackInfoDialog(QDialog):
         self.source_combo.addItem(make_glyph_icon("audiobook", "#3a3a3c", 14), tr("info.fetch_source_googlebooks"), "googlebooks")
         self.source_combo.addItem(make_glyph_icon("audiobook", "#3a3a3c", 14), tr("info.fetch_source_itunes_book"), "itunes_book")
         self.source_combo.currentIndexChanged.connect(self._on_fetch_source_changed)
+
+        # Sprachauswahl für alle API-Abfragen (Systemsprache oder konkrete Sprache)
+        self.fetch_lang_combo = QComboBox(fetch_tab)
+        for code, label in METADATA_LANGUAGE_OPTIONS:
+            disp = tr("info.lang_system") if code == "auto" else label
+            self.fetch_lang_combo.addItem(make_glyph_icon("globe", "#3a3a3c", 13), disp, code)
 
         self.fetch_season_spin = QSpinBox(fetch_tab)
         self.fetch_season_spin.setRange(0, 99)
@@ -271,19 +317,22 @@ class TrackInfoDialog(QDialog):
         self.guess_fn_btn.setToolTip(tr("info.fetch_filename_guess"))
         self.guess_fn_btn.clicked.connect(self._fill_from_filename)
 
-        src_row.addWidget(self.source_combo, 1)
+        src_row.addWidget(self.source_combo, 2)
+        src_row.addWidget(self.fetch_lang_combo, 1)
         src_row.addWidget(self.fetch_season_spin)
         src_row.addWidget(self.fetch_ep_spin)
         src_row.addWidget(self.guess_fn_btn)
         flay.addLayout(src_row)
 
         q_row = QHBoxLayout()
+        q_row.setSpacing(6)
         self.fetch_query_edit = QLineEdit(fetch_tab)
         self.fetch_query_edit.setPlaceholderText(tr("info.fetch_placeholder"))
         self.fetch_query_edit.returnPressed.connect(self._start_online_search)
         self.fetch_btn = QPushButton(fetch_tab)
         self.fetch_btn.setObjectName("IconPrimaryBtn")
         self.fetch_btn.setIcon(make_glyph_icon("search", "#ffffff", 15))
+        self.fetch_btn.setToolTip("Search")
         self.fetch_btn.clicked.connect(self._start_online_search)
         q_row.addWidget(self.fetch_query_edit, 1)
         q_row.addWidget(self.fetch_btn)
@@ -301,12 +350,36 @@ class TrackInfoDialog(QDialog):
         fhdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         fhdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         fhdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.fetch_table.itemSelectionChanged.connect(self._on_candidate_selection_changed)
         self.fetch_table.cellDoubleClicked.connect(lambda _r, _c: self._apply_selected_candidate())
         flay.addWidget(self.fetch_table, 1)
 
+        # Cover-Auswahl-Streifen (mehrere Poster/Cover pro Treffer)
+        self.cover_gallery_lbl = QLabel(tr("info.covers_gallery"), fetch_tab)
+        self.cover_gallery_lbl.setStyleSheet("color: #545458; font-size: 11px; font-weight: 600;")
+        flay.addWidget(self.cover_gallery_lbl)
+
+        self.cover_gallery = QListWidget(fetch_tab)
+        self.cover_gallery.setObjectName("CoverGrid")
+        self.cover_gallery.setViewMode(QListWidget.ViewMode.IconMode)
+        self.cover_gallery.setFlow(QListWidget.Flow.LeftToRight)
+        self.cover_gallery.setWrapping(False)
+        self.cover_gallery.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.cover_gallery.setMovement(QListWidget.Movement.Static)
+        self.cover_gallery.setIconSize(QSize(68, 92))
+        self.cover_gallery.setGridSize(QSize(96, 122))
+        self.cover_gallery.setFixedHeight(132)
+        self.cover_gallery.setStyleSheet(
+            "QListWidget { background: #f8f8fb; border: 1px solid #dcdce4; border-radius: 8px; padding: 4px; }"
+            "QListWidget::item { border-radius: 6px; padding: 3px; font-size: 10px; color: #1d1d1f; }"
+            "QListWidget::item:selected { background: #dceaff; color: #004ea8; font-weight: 600; border: 1px solid #0066d6; }"
+        )
+        self.cover_gallery.itemClicked.connect(self._on_gallery_cover_clicked)
+        flay.addWidget(self.cover_gallery)
+
         f_bottom = QHBoxLayout()
         self.fetch_status_lbl = QLabel("", fetch_tab)
-        self.fetch_status_lbl.setStyleSheet("color: #6e6e73; font-size: 11px;")
+        self.fetch_status_lbl.setStyleSheet("color: #545458; font-size: 11px;")
         self.fetch_status_lbl.setWordWrap(True)
         self.apply_cand_btn = QPushButton(fetch_tab)
         self.apply_cand_btn.setObjectName("IconPrimaryBtn")
@@ -326,7 +399,7 @@ class TrackInfoDialog(QDialog):
         cov_lay.setSpacing(12)
         self.large_cover_lbl = QLabel(cov_tab)
         self.large_cover_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.large_cover_lbl.setFixedSize(216, 216)
+        self.large_cover_lbl.setFixedSize(220, 220)
         cov_center = QHBoxLayout()
         cov_center.addStretch()
         cov_center.addWidget(self.large_cover_lbl)
@@ -374,9 +447,9 @@ class TrackInfoDialog(QDialog):
         stats_lbl.setStyleSheet("color: #1d1d1f; font-size: 13px;")
         path_lbl = QLabel(str(self.track.get("file_path") or ""))
         path_lbl.setWordWrap(True)
-        path_lbl.setStyleSheet("color: #6e6e73; font-size: 11px;")
+        path_lbl.setStyleSheet("color: #545458; font-size: 11px;")
         date_lbl = QLabel(str(self.track.get("added_at") or self.track.get("date_added") or "")[:16])
-        date_lbl.setStyleSheet("color: #86868b; font-size: 11px;")
+        date_lbl.setStyleSheet("color: #545458; font-size: 11px;")
         file_lay.addWidget(stats_lbl)
         file_lay.addWidget(path_lbl)
         file_lay.addWidget(date_lbl)
@@ -461,7 +534,9 @@ class TrackInfoDialog(QDialog):
         if not q:
             return
         src_key = str(self.source_combo.currentData())
+        lang_code = str(self.fetch_lang_combo.currentData() or "auto")
         self.fetch_btn.setEnabled(False)
+        self.cover_gallery.clear()
         self.fetch_status_lbl.setText(f"{q}…")
         self._search_worker = MetadataSearchWorker(
             self.fetcher,
@@ -469,6 +544,7 @@ class TrackInfoDialog(QDialog):
             q,
             season=int(self.fetch_season_spin.value()),
             episode=int(self.fetch_ep_spin.value()),
+            language=lang_code,
         )
         self._search_worker.results_ready.connect(self._on_search_results)
         self._search_worker.error_occurred.connect(self._on_search_error)
@@ -485,9 +561,80 @@ class TrackInfoDialog(QDialog):
             yr_it = QTableWidgetItem(str(c.year) if c.year > 0 else "")
             yr_it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.fetch_table.setItem(r, 3, yr_it)
+        self.fetch_status_lbl.setText(f"{len(items)}")
         if items:
             self.fetch_table.selectRow(0)
-        self.fetch_status_lbl.setText(f"{len(items)}")
+
+    def _on_candidate_selection_changed(self) -> None:
+        row = self.fetch_table.currentRow()
+        if row < 0 or row >= len(self._candidates):
+            return
+        cand = self._candidates[row]
+        self.selected_remote_cover_url = cand.cover_url
+        self.cover_gallery.clear()
+
+        # Sofort bekannte Cover-Optionen als Platzhalter-Kacheln zeigen, parallel echte Thumbnails nachladen
+        if cand.cover_options:
+            for idx, opt in enumerate(cand.cover_options):
+                pix = make_cover_pixmap(opt.label or cand.title, cand.artist, "", size=72, radius=6)
+                it = QListWidgetItem(QIcon(pix), opt.label or f"Cover {idx + 1}")
+                it.setData(Qt.ItemDataRole.UserRole, (opt.url, ""))
+                it.setToolTip(f"{opt.label} · {opt.url}")
+                self.cover_gallery.addItem(it)
+            self.cover_gallery.setCurrentRow(0)
+
+        lang_code = str(self.fetch_lang_combo.currentData() or "auto")
+        self._gallery_worker = CoverGalleryWorker(self.fetcher, cand, language=lang_code)
+        self._gallery_worker.gallery_ready.connect(self._on_gallery_loaded)
+        self._gallery_worker.start()
+
+    def _on_gallery_loaded(self, items: list[tuple[CoverOption, str]]) -> None:
+        if not items:
+            return
+        self.cover_gallery.clear()
+        for idx, (opt, local_thumb) in enumerate(items):
+            if local_thumb and Path(local_thumb).is_file():
+                pm = QPixmap(local_thumb)
+                if not pm.isNull():
+                    scaled = pm.scaled(68, 92, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    ico = QIcon(scaled)
+                else:
+                    ico = QIcon(make_cover_pixmap(opt.label or "C", "", "", size=68, radius=6))
+            else:
+                ico = QIcon(make_cover_pixmap(opt.label or "C", "", "", size=68, radius=6))
+            it = QListWidgetItem(ico, (opt.label or f"Cover {idx + 1}")[:15])
+            it.setData(Qt.ItemDataRole.UserRole, (opt.url, local_thumb))
+            it.setToolTip(opt.label or opt.url)
+            self.cover_gallery.addItem(it)
+        if self.cover_gallery.count() > 0:
+            self.cover_gallery.setCurrentRow(0)
+            first_url, first_local = self.cover_gallery.item(0).data(Qt.ItemDataRole.UserRole)
+            self.selected_remote_cover_url = first_url
+            if first_local and Path(first_local).is_file():
+                self.selected_cover_path = first_local
+                self._refresh_cover_preview(first_local)
+                self._refresh_large_cover(first_local)
+
+    def _on_gallery_cover_clicked(self, item: QListWidgetItem) -> None:
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        full_url, local_thumb = data
+        self.selected_remote_cover_url = full_url or ""
+        if local_thumb and Path(local_thumb).is_file():
+            self.selected_cover_path = local_thumb
+            self._refresh_cover_preview(local_thumb)
+            self._refresh_large_cover(local_thumb)
+        if full_url:
+            self._cov_worker = CoverDownloadWorker(self.fetcher, full_url)
+            self._cov_worker.downloaded.connect(self._on_gallery_hi_res_downloaded)
+            self._cov_worker.start()
+
+    def _on_gallery_hi_res_downloaded(self, path_str: str) -> None:
+        if path_str and Path(path_str).is_file():
+            self.selected_cover_path = path_str
+            self._refresh_cover_preview(path_str)
+            self._refresh_large_cover(path_str)
 
     def _on_search_error(self, msg: str) -> None:
         self.fetch_btn.setEnabled(True)
@@ -531,9 +678,10 @@ class TrackInfoDialog(QDialog):
         sub_parts = [p for p in (self.artist_edit.text(), self.album_edit.text()) if p]
         self.hdr_sub.setText(" · ".join(sub_parts))
 
-        if c.cover_url:
+        target_url = self.selected_remote_cover_url or c.cover_url
+        if target_url:
             self.fetch_status_lbl.setText("Cover…")
-            self._cov_worker = CoverDownloadWorker(self.fetcher, c.cover_url)
+            self._cov_worker = CoverDownloadWorker(self.fetcher, target_url)
             self._cov_worker.downloaded.connect(self._on_remote_cover_ready)
             self._cov_worker.start()
         else:
@@ -562,7 +710,7 @@ class TrackInfoDialog(QDialog):
             str(self.track.get("album") or self.track.get("title") or "Album"),
             str(self.track.get("artist") or ""),
             img_path,
-            size=216,
+            size=220,
             radius=12,
         )
         self.large_cover_lbl.setPixmap(pix)

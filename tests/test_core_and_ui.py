@@ -675,3 +675,92 @@ def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Pat
     set_language("de")
 
 
+def test_v22_itunes_device_summary_multicover_multilang_and_accessibility_audit(tmp_path: Path, monkeypatch) -> None:
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.i18n import set_language
+    from tunesync.core.metadata_fetcher import MetadataCandidate, MetadataFetcher
+    from tunesync.ui.main_window import TuneSyncMainWindow
+    from tunesync.ui.track_info_dialog import TrackInfoDialog
+    from tunesync.ui.ui_auditor import audit_widget_tree, run_theme_contrast_audit
+
+    # 1. Objektiver WCAG-2.1-AA-Kontrast-Check aller Stylesheet-Farbpaare
+    for name, _fg, _bg, ratio, ok in run_theme_contrast_audit():
+        assert ok, f"WCAG AA contrast failed for {name}: {ratio}:1"
+
+    # 2. Mehrsprachige API-Abfrage + Multi-Cover-Galerie (TMDB /images & Cover Art Archive)
+    db = Database(tmp_path / "v22.db")
+    db.set_setting("api_key_tmdb", "demo_tmdb_key")
+    fetcher = MetadataFetcher(db)
+    seen_params: list[dict] = []
+
+    class _Resp:
+        def __init__(self, payload: dict):
+            self._payload = payload
+            self.ok = True
+
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            return self._payload
+
+    def _mock_get(url: str, **kwargs):
+        seen_params.append({"url": url, "params": kwargs.get("params") or {}})
+        if "/movie/27205/images" in url:
+            return _Resp({
+                "posters": [
+                    {"file_path": "/de_poster.jpg", "iso_639_1": "de", "width": 1000, "height": 1500},
+                    {"file_path": "/en_poster.jpg", "iso_639_1": "en", "width": 1000, "height": 1500},
+                    {"file_path": "/clean_poster.jpg", "iso_639_1": None, "width": 1000, "height": 1500},
+                ]
+            })
+        if "/search/movie" in url:
+            return _Resp({"results": [{"id": 27205, "title": "Inception", "poster_path": "/p1.jpg", "backdrop_path": "/b1.jpg"}]})
+        return _Resp({})
+
+    monkeypatch.setattr(fetcher.session, "get", _mock_get)
+    cands_fr = fetcher.search_by_source("tmdb_movie", "Inception", language="fr-FR")
+    assert any(p["params"].get("language") == "fr-FR" for p in seen_params if "/search/movie" in p["url"])
+    assert len(cands_fr) == 1
+
+    covers = fetcher.fetch_cover_options_for_candidate(
+        MetadataCandidate(source="TMDB", title="Inception", tmdb_id=27205, tmdb_media_type="movie"),
+        language="de-DE",
+    )
+    assert len(covers) == 3
+    assert any("DE" in c.label for c in covers)
+    assert any("EN" in c.label for c in covers)
+    assert any("CLEAN" in c.label for c in covers)
+
+    # 3. Originale iTunes-Geräteübersicht + Geometrie-/Überlappungs-/Accessibility-Audit (0 Fehler)
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    fp = tmp_path / "m.mp4"; fp.write_bytes(b"MP4")
+    tid = db.upsert_track({"file_path": str(fp), "title": "Inception", "media_kind": "video"})
+
+    win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    win.resize(1260, 780)
+    win.show()
+    dev = list(win._devices_by_udid.values())[0]
+    win.device_page.load_device(dev)
+    win.stack.setCurrentWidget(win.device_page)
+    app.processEvents()
+
+    assert len(win.device_page.segmented_bar._segments) == 7
+    rep_dev = audit_widget_tree(win, "DeviceSummary_DE")
+    assert rep_dev.error_count == 0, f"Audit errors: {rep_dev.issues}"
+
+    ti = TrackInfoDialog(db, win.library_mgr, tid, win)
+    ti.setStyleSheet(win.styleSheet())
+    ti.tabs.setCurrentIndex(1)
+    ti.show()
+    app.processEvents()
+    assert ti.fetch_lang_combo.count() >= 8
+    rep_ti = audit_widget_tree(ti, "TrackInfo_OnlineFetch_DE")
+    assert rep_ti.error_count == 0, f"TrackInfo audit errors: {rep_ti.issues}"
+
+    ti.close()
+    win.close()
+
+
+

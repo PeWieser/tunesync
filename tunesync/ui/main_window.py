@@ -327,7 +327,7 @@ class TuneSyncMainWindow(QMainWindow):
         # 1. Obere Symbolleiste (reine Vektor-Piktogramme + zentrales Cover/Scrubber + Suchfeld)
         top_bar = QFrame()
         top_bar.setObjectName("TopToolbar")
-        top_bar.setFixedHeight(58)
+        top_bar.setFixedHeight(64)
         tb_layout = QHBoxLayout(top_bar)
         tb_layout.setContentsMargins(14, 6, 14, 6)
         tb_layout.setSpacing(6)
@@ -518,6 +518,7 @@ class TuneSyncMainWindow(QMainWindow):
         self.podcast_page = self._create_podcast_page()
         self.device_page = DeviceSummaryPanel(self.db, self.sync_mgr, self)
         self.device_page.sync_completed.connect(self._on_device_sync_completed)
+        self.device_page.done_requested.connect(lambda: self.show_media_view("music"))
 
         self.stack.addWidget(self.music_page)
         self.stack.addWidget(self.podcast_page)
@@ -534,7 +535,7 @@ class TuneSyncMainWindow(QMainWindow):
         bb_layout = QHBoxLayout(bottom_bar)
         bb_layout.setContentsMargins(16, 0, 16, 0)
         self.status_lbl = QLabel("")
-        self.status_lbl.setStyleSheet("color: #86868b; font-size: 11px;")
+        self.status_lbl.setStyleSheet("color: #545458; font-size: 11px;")
 
         self.bg_dl_bar = QProgressBar()
         self.bg_dl_bar.setFixedWidth(140)
@@ -544,7 +545,7 @@ class TuneSyncMainWindow(QMainWindow):
         self.bg_dl_bar.setVisible(False)
 
         self.summary_stats_lbl = QLabel("")
-        self.summary_stats_lbl.setStyleSheet("color: #86868b; font-size: 11px;")
+        self.summary_stats_lbl.setStyleSheet("color: #545458; font-size: 11px;")
 
         bb_layout.addWidget(self.status_lbl, 1)
         bb_layout.addWidget(self.bg_dl_bar)

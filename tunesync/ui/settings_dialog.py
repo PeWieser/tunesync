@@ -104,7 +104,7 @@ class SettingsDialog(QDialog):
 
         hint_lbl = QLabel(tr("settings.free_hint"), api_card)
         hint_lbl.setWordWrap(True)
-        hint_lbl.setStyleSheet("color: #6e6e73; font-size: 11px;")
+        hint_lbl.setStyleSheet("color: #545458; font-size: 11px;")
         api_lay.addWidget(hint_lbl)
         root.addWidget(api_card)
 

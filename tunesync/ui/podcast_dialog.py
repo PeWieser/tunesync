@@ -138,7 +138,7 @@ class PodcastDirectoryDialog(QDialog):
 
         action_row = QHBoxLayout()
         self.status_lbl = QLabel("")
-        self.status_lbl.setStyleSheet("color: #86868b; font-size: 11px;")
+        self.status_lbl.setStyleSheet("color: #545458; font-size: 11px;")
         self.sub_selected_btn = QPushButton()
         self.sub_selected_btn.setObjectName("IconPrimaryBtn")
         self.sub_selected_btn.setIcon(make_glyph_icon("plus", "#ffffff", 15))
