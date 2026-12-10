@@ -62,11 +62,12 @@ jobs:
           # Die relevanten Zeilen als Annotation veroeffentlichen, damit sie ohne
           # Login im Repository sichtbar sind.
           QT_QPA_PLATFORM=offscreen pytest tests -q 2>&1 | tail -40 > /tmp/testout.txt || true
-          head -6 /tmp/testout.txt | while IFS= read -r line; do
-            [ -n "$line" ] && echo "::error::${line}"
-          done
-          grep -E "^(FAILED|ERROR)" /tmp/testout.txt | head -6 | while IFS= read -r line; do
-            echo "::error::${line}"
+          echo "::error::$(grep -m1 'ModuleNotFoundError\|ImportError:' /tmp/testout.txt || echo 'kein Importfehler')"
+          echo "::error::$(grep -m1 -E '^E   ' /tmp/testout.txt || echo 'keine E-Zeile')"
+          echo "::error::$(grep -m1 -E 'core/player.py|__import__|utils.py' /tmp/testout.txt || echo 'kein Traceback-Pfad')"
+          # Direkter Importtest, um das fehlende Modul zu isolieren
+          for mod in PyQt6.QtCore PyQt6.QtGui PyQt6.QtWidgets PyQt6.QtMultimedia; do
+            python3 -c "import $mod" 2>&1 | tail -1 | sed "s|^|::error::IMPORT $mod: |"
           done
           exit 0
 
