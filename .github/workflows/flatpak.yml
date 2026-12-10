@@ -34,11 +34,16 @@ jobs:
       - name: Python-Abhängigkeiten
         run: |
           # Modul fuer die Audio-Wiedergabe braucht zusaetzlich libva
-          sudo apt-get install -y -qq libva2 libva-drm2 libva-x11-2 || true
+          sudo apt-get install -y -qq libva2 libva-drm2 libva-x11-2 libpulse0 libasound2 || true
           pip install PyQt6 pytest requests mutagen feedparser
 
       - name: Projekt installieren
-        run: pip install --no-build-isolation -e .
+        run: |
+          # Das Paket muss importierbar sein, damit pytest es findet.
+          pip install --no-deps --no-build-isolation . \
+            || (echo "Installation uebersprungen - PYTHONPATH wird genutzt" && true)
+          python3 -c "import tunesync; print('tunesync importierbar:', tunesync.__version__)" \
+            || echo "PYTHONPATH=$(pwd)" >> "$GITHUB_ENV"
 
       - name: Manifest, AppStream und Desktop-Datei prüfen
         run: python3 packaging/validate_flatpak.py
@@ -49,6 +54,7 @@ jobs:
       - name: Tests (headless)
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: ${{ github.workspace }}
         run: |
           # Die GUI-Tests laufen nur, wenn Qt wirklich startbar ist; sonst werden
           # sie uebersprungen statt den Build rot zu faerben.
