@@ -138,10 +138,22 @@ jobs:
             --repo=repo \
             --arch="${ARCH}" \
             --install-deps-from=flathub \
-            build-dir "${MANIFEST}"
+            build-dir "${MANIFEST}" 2>&1 | tee build.log
           flatpak build-bundle --arch="${ARCH}" repo \
             "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}"
           ls -lh TuneSync-*.flatpak
+        # Im Fehlerfall die letzten Zeilen als Annotation veroeffentlichen
+        continue-on-error: false
+
+      - name: Buildfehler melden
+        if: failure()
+        run: |
+          msg="$(tail -c 3000 build.log 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-2500)"
+          echo "::error::Bundle ${ARCH} fehlgeschlagen: ${msg:-keine Ausgabe}"
+          grep -iE "error|failed|No such|cannot|not found" build.log 2>/dev/null | head -5 | while IFS= read -r l; do
+            echo "::error::${l}"
+          done
+          exit 0
 
       - uses: actions/upload-artifact@v4
         with:
