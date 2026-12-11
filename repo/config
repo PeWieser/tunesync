@@ -1,0 +1,10 @@
+[core]
+repo_version=1
+mode=archive-z2
+gpg-verify=false
+indexed-deltas=true
+
+[flatpak]
+title=TuneSync
+comment=TuneSync - Mediathek und Apple-Geraete-Sync
+default-branch=stable

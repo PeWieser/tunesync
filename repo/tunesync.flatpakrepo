@@ -1,0 +1,6 @@
+[Flatpak Repo]
+Title=TuneSync
+Url=https://pewieser.github.io/tunesync/repo/
+Homepage=https://github.com/PeWieser/tunesync
+Comment=Mediathek, Podcast-Client und Apple-Geraete-Sync fuer Linux
+Description=Offizielles TuneSync-Repository, gebaut mit GitHub Actions
