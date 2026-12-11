@@ -86,7 +86,8 @@ Du musst nichts installieren. GitHub baut das Paket für dich.
 2. Klicke oben auf **Actions**
 3. Links **„Flatpak-Paket bauen (manuell)“** anklicken
 4. Rechts auf **Run workflow** klicken
-5. Bei „Architektur“ `beide` stehen lassen, bei „Release veröffentlichen“ den Haken setzen
+5. Bei „Architektur“ `x86_64` stehen lassen, bei „Release veröffentlichen“ den Haken setzen
+   (`beide` funktioniert derzeit nicht, weil der Bau für ARM-Rechner noch scheitert)
 6. Nach etwa 20 Minuten: unten auf der Seite unter **Artifacts** die Datei
    `TuneSync-2.2.0-x86_64` herunterladen (das ist ein ZIP mit dem Flatpak darin)
 
@@ -101,6 +102,30 @@ Wenn der Haken bei „Release veröffentlichen“ gesetzt war, liegt die Datei a
 
 **Wichtig:** Dieser Workflow startet nur, wenn du ihn selbst anklickst. Er läuft
 niemals von allein, wenn du Code änderst.
+
+### Dein eigenes Paket-Repository (einmal einschalten)
+
+Bei jedem Push auf `main` und bei jedem Tag `v*` baut GitHub zusätzlich ein
+eigenes Flatpak-Repository und legt es auf dem Branch `gh-pages` ab. Damit
+andere es benutzen können, muss GitHub Pages einmal eingeschaltet werden:
+
+1. Gehe auf `github.com/PeWieser/tunesync`
+2. **Settings**, dann links **Pages**
+3. Bei „Build and deployment“, Abschnitt „Source“, die Option **Deploy from a branch** wählen
+4. Als Branch **gh-pages** und als Ordner **/ (root)** einstellen, dann **Save**
+
+Danach ist die Seite nach ein bis zwei Minuten erreichbar unter
+`https://pewieser.github.io/tunesync/`. Nutzer installieren dann so:
+
+```bash
+flatpak remote-add --if-not-exists tunesync \
+  https://pewieser.github.io/tunesync/repo/tunesync.flatpakrepo
+flatpak install --user tunesync io.github.PeWieser.TuneSync
+```
+
+Ohne eigenen Signaturschlüssel ist das Repository unsigniert; dann zusätzlich
+`--no-gpg-verify` bei `remote-add` angeben. Wer einen Schlüssel hinterlegen will,
+legt ihn als geheimen Wert `GPG_PRIVATE_KEY` an (base64-kodiert).
 
 ---
 
@@ -210,6 +235,8 @@ steht fertig in `flathub/pr-body.md` — einfach in den Pull Request kopieren.
 | App startet, aber kein iPhone sichtbar | `sudo apt install usbmuxd`, dann `idevice_id -l` testen |
 | Kein Ton | Ton über PulseAudio/PipeWire prüfen: `pactl info` |
 | GitHub-Action ist rot | Auf den roten Schritt klicken, Fehlermeldung lesen; oft hilft ein erneuter Lauf |
+| „Eigenes Flatpak-Repository“ ist rot | Meist fehlt das GPG-Paket oder das Repository; das Protokoll steht jetzt als Fehlermeldung (Annotation) direkt am Schritt |
+| Seite `pewieser.github.io/tunesync` zeigt 404 | GitHub Pages ist noch nicht eingeschaltet, siehe Abschnitt „Dein eigenes Paket-Repository“ |
 | Flathub-PR wird abgelehnt | Rückfrage im PR beantworten, Textbausteine aus `flathub/pr-body.md` nutzen |
 
 ---
