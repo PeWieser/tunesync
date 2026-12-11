@@ -134,15 +134,15 @@ legt ihn als geheimen Wert `GPG_PRIVATE_KEY` an (base64-kodiert).
 Flathub ist der große Linux-App-Laden. Die Aufnahme dauert meist einige Tage bis
 Wochen, weil ein Mensch den Code prüft.
 
-### Schritt 1: Den eigenen Code zusammenführen
+### Schritt 1: Prüfen, ob alles im main-Branch liegt
 
-Deine Arbeit liegt auf dem Branch `arena/79d3e4c7-tunesync`. Der muss nach `main`:
+Der Code liegt bereits vollständig auf `main`. Kurz nachsehen:
 
-1. `github.com/PeWieser/tunesync/pull/new/arena/79d3e4c7-tunesync` öffnen
-2. **Create pull request** klicken
-3. **Merge pull request** klicken
+1. `github.com/PeWieser/tunesync` öffnen
+2. Oben auf **main** achten (nicht auf einen anderen Branch)
+3. Links auf **Actions** klicken: Der oberste Lauf sollte überall grüne Haken haben
 
-Erst danach kann Flathub die Dateien im `main`-Branch sehen.
+Erst wenn dort alles grün ist, kann Flathub die Dateien im `main`-Branch sehen.
 
 ### Schritt 2: Bei Flathub anmelden
 
