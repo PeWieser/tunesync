@@ -50,6 +50,8 @@ flatpak install --user ./TuneSync-2.2.0.flatpak
 sudo apt install ./tunesync_2.2.0_all.deb   # aus den Releases
 ```
 
+Nach einer Installation über Flatpak oder das `.deb` erscheint **TuneSync im Anwendungsmenü** unter Audio/Video. Das Paket installiert dafür den Desktop-Eintrag und das App-Symbol; ein direkter Start aus dem Quellordner registriert keinen Menüeintrag.
+
 ### USB-Voraussetzung auf dem Host (für iPhone / iPad)
 
 Damit die Sandbox per USB mit iPhones und iPads spricht, muss auf dem Host `usbmuxd` laufen (für App-Container-Mounts zusätzlich `ifuse`):

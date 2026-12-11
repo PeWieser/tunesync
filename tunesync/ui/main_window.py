@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 from typing import Any, Optional
 
 from PyQt6.QtCore import QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QCloseEvent
 from PyQt6.QtWidgets import (
-    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -55,10 +55,12 @@ from .equalizer_dialog import EqualizerDialog
 from .icons import make_glyph_icon, make_rating_icon
 from .mini_player import MiniPlayerWindow
 from .podcast_dialog import PodcastDirectoryDialog
+from .podcast_station_dialog import PodcastStationDialog
 from .settings_dialog import SettingsDialog
 from .smart_playlist_dialog import SmartPlaylistDialog
 from .styles import ITUNES_QSS
 from .track_info_dialog import TrackInfoDialog
+from .up_next_dialog import UpNextDialog
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -73,6 +75,29 @@ def _fmt_size(num_bytes: int) -> str:
         return ""
     mb = num_bytes / (1024 * 1024)
     return f"{mb:.1f} MB"
+
+
+class SortableTableWidgetItem(QTableWidgetItem):
+    """QTableWidgetItem mit stabiler Sortierung für numerische Werte und normalisierte Texte."""
+
+    SORT_ROLE = Qt.ItemDataRole.UserRole + 1
+
+    def __init__(self, text: str = "", sort_value: Any = None) -> None:
+        super().__init__(text)
+        if sort_value is not None:
+            self.setData(self.SORT_ROLE, sort_value)
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        left = self.data(self.SORT_ROLE)
+        right = other.data(self.SORT_ROLE)
+        if left is None:
+            left = self.text().casefold()
+        if right is None:
+            right = other.text().casefold()
+        try:
+            return left < right
+        except TypeError:
+            return str(left).casefold() < str(right).casefold()
 
 
 class PodcastRefreshWorker(QThread):
@@ -109,6 +134,58 @@ class PodcastRefreshWorker(QThread):
             self.finished_all.emit(res_list)
 
 
+class DeviceScanWorker(QThread):
+    devices_detected = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, manager: AppleDeviceManager, include_demo_if_empty: bool, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.manager = manager
+        self.include_demo_if_empty = include_demo_if_empty
+
+    def run(self) -> None:
+        try:
+            self.devices_detected.emit(self.manager.detect_devices(include_demo_if_empty=self.include_demo_if_empty))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class LibraryImportWorker(QThread):
+    progress = pyqtSignal(int, int, str)
+    completed = pyqtSignal(int)
+    failed = pyqtSignal(str)
+
+    def __init__(
+        self,
+        manager: MediaLibraryManager,
+        paths: list[str],
+        is_directory: bool,
+        parent: QWidget,
+    ) -> None:
+        super().__init__(parent)
+        self.manager = manager
+        self.paths = paths
+        self.is_directory = is_directory
+
+    def run(self) -> None:
+        try:
+            if self.is_directory:
+                imported = self.manager.scan_directory(
+                    self.paths[0],
+                    progress_cb=lambda cur, total, name: self.progress.emit(cur, total, name),
+                )
+            else:
+                imported = 0
+                total = len(self.paths)
+                for index, path in enumerate(self.paths, start=1):
+                    self.progress.emit(index, total, Path(path).name)
+                    if self.manager.import_file(path) is not None:
+                        imported += 1
+            self.completed.emit(imported)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class TuneSyncMainWindow(QMainWindow):
     """Selbsterklärendes Desktop-Hauptfenster mit minimalem Text und klarer Symbolsprache."""
 
@@ -124,9 +201,17 @@ class TuneSyncMainWindow(QMainWindow):
         self.podcast_engine = PodcastEngine(self.db)
         self.sync_mgr = AppleDeviceManager(self.db)
         self.player = AudioPlayerBackend(self)
-        self.download_mgr = BackgroundDownloadManager(self.db, self.podcast_engine, max_concurrent=2, parent=self)
+        try:
+            max_downloads = max(1, min(8, int(self.db.get_setting("download_max_concurrent", "2") or "2")))
+        except ValueError:
+            max_downloads = 2
+        self.download_mgr = BackgroundDownloadManager(
+            self.db, self.podcast_engine, max_concurrent=max_downloads, parent=self
+        )
         self.enable_demo_device = enable_demo_device
         self._force_quit = False
+        self._quit_after_downloads = False
+        self._quit_close_scheduled = False
 
         self._devices_by_udid: dict[str, AppleDevice] = {}
         self._known_connected_udids: set[str] = set()
@@ -138,13 +223,30 @@ class TuneSyncMainWindow(QMainWindow):
         self._col_genre_filter: Optional[str] = None
         self._col_artist_filter: Optional[str] = None
         self._col_album_filter: Optional[str] = None
+        self._col_album_artist_filter: Optional[str] = None
+        self._col_year_filter: Optional[int] = None
         self._updating_column_browser: bool = False
         self._current_playlist_id: Optional[int] = None
         self._current_podcast_id: Optional[int] = None
+        self._current_station_id: Optional[int] = None
         self._displayed_tracks: list[dict[str, Any]] = []
         self._displayed_episodes: list[dict[str, Any]] = []
         self._playing_episode_id: Optional[int] = None
+        self._playing_track_id: Optional[int] = None
+        self._play_queue: list[dict[str, Any]] = []
+        self._queue_index = -1
+        self._queue_token_counter = 0
+        self._shuffle_enabled = False
+        self._repeat_mode = "off"
+        self._up_next_dlg: Optional[UpNextDialog] = None
         self._refresh_worker: Optional[PodcastRefreshWorker] = None
+        self._device_scan_worker: Optional[DeviceScanWorker] = None
+        self._library_import_worker: Optional[LibraryImportWorker] = None
+        self._close_waiting_workers: set[int] = set()
+        self._download_progress_timer = QTimer(self)
+        self._download_progress_timer.setSingleShot(True)
+        self._download_progress_timer.setInterval(120)
+        self._download_progress_timer.timeout.connect(self._refresh_download_progress_ui)
         self._downloads_dlg: Optional[DownloadsActivityDialog] = None
         self._eq_dlg: Optional[EqualizerDialog] = None
 
@@ -288,6 +390,21 @@ class TuneSyncMainWindow(QMainWindow):
         act_next.triggered.connect(self._play_next)
         ctrl_menu.addAction(act_next)
 
+        self.act_shuffle = QAction(tr("playback.shuffle"), self)
+        self.act_shuffle.setCheckable(True)
+        self.act_shuffle.setChecked(self._shuffle_enabled)
+        self.act_shuffle.triggered.connect(self._set_shuffle_enabled)
+        ctrl_menu.addAction(self.act_shuffle)
+
+        self.act_repeat = QAction(tr("playback.repeat_off"), self)
+        self.act_repeat.triggered.connect(self._cycle_repeat_mode)
+        ctrl_menu.addAction(self.act_repeat)
+
+        self.act_up_next = QAction(tr("queue.title"), self)
+        self.act_up_next.setShortcut("Ctrl+Alt+U")
+        self.act_up_next.triggered.connect(self.open_up_next)
+        ctrl_menu.addAction(self.act_up_next)
+
         dev_menu = mb.addMenu(tr("menu.devices"))
         act_scan_dev = QAction(tr("menu.scan_devices"), self)
         act_scan_dev.triggered.connect(lambda: self._poll_connected_devices(initial=False))
@@ -357,14 +474,14 @@ class TuneSyncMainWindow(QMainWindow):
         self.skip_back_btn = QPushButton()
         self.skip_back_btn.setObjectName("TransportBtn")
         self.skip_back_btn.setIcon(make_glyph_icon("skip_back", "#3a3a3c", 16))
-        self.skip_back_btn.setToolTip("15 s zurück")
-        self.skip_back_btn.clicked.connect(lambda: self.player.skip_relative(-15.0))
+        self.skip_back_btn.setToolTip(tr("tip.skip_back").format(seconds=self._skip_back_seconds()))
+        self.skip_back_btn.clicked.connect(self._skip_backward)
 
         self.skip_fwd_btn = QPushButton()
         self.skip_fwd_btn.setObjectName("TransportBtn")
         self.skip_fwd_btn.setIcon(make_glyph_icon("skip_fwd", "#3a3a3c", 16))
-        self.skip_fwd_btn.setToolTip("30 s vor")
-        self.skip_fwd_btn.clicked.connect(lambda: self.player.skip_relative(30.0))
+        self.skip_fwd_btn.setToolTip(tr("tip.skip_fwd").format(seconds=self._skip_forward_seconds()))
+        self.skip_fwd_btn.clicked.connect(self._skip_forward)
 
         self.speed_btn = QPushButton("1×")
         self.speed_btn.setObjectName("SkipBtn")
@@ -380,13 +497,43 @@ class TuneSyncMainWindow(QMainWindow):
         vol_lbl.setPixmap(make_glyph_icon("volume", "#6e6e73", 15).pixmap(15, 15))
         self.vol_slider = QSlider(Qt.Orientation.Horizontal)
         self.vol_slider.setRange(0, 100)
-        self.vol_slider.setValue(75)
+        try:
+            startup_volume = max(0, min(100, int(self.db.get_setting("playback_volume", "75") or "75")))
+        except ValueError:
+            startup_volume = 75
+        self.vol_slider.setValue(startup_volume)
         self.vol_slider.setFixedWidth(64)
         self.vol_slider.setToolTip("Lautstärke")
         self.vol_slider.valueChanged.connect(self.player.set_volume)
+        self.player.set_volume(startup_volume)
         tb_layout.addWidget(vol_lbl)
         tb_layout.addWidget(self.vol_slider)
-        tb_layout.addSpacing(8)
+
+        self.shuffle_btn = QPushButton()
+        self.shuffle_btn.setObjectName("SegBtn")
+        self.shuffle_btn.setCheckable(True)
+        self.shuffle_btn.setToolTip(tr("playback.shuffle"))
+        self.shuffle_btn.setIcon(make_glyph_icon("shuffle", "#3a3a3c", 15))
+        self.shuffle_btn.setIconSize(QSize(15, 15))
+        self.shuffle_btn.clicked.connect(lambda checked: self._set_shuffle_enabled(checked))
+        tb_layout.addWidget(self.shuffle_btn)
+
+        self.repeat_btn = QPushButton()
+        self.repeat_btn.setObjectName("SegBtn")
+        self.repeat_btn.setToolTip(tr("playback.repeat_off"))
+        self.repeat_btn.setIcon(make_glyph_icon("repeat", "#3a3a3c", 15))
+        self.repeat_btn.setIconSize(QSize(15, 15))
+        self.repeat_btn.clicked.connect(self._cycle_repeat_mode)
+        tb_layout.addWidget(self.repeat_btn)
+
+        self.up_next_btn = QPushButton()
+        self.up_next_btn.setObjectName("IconBtn")
+        self.up_next_btn.setToolTip(tr("queue.title"))
+        self.up_next_btn.setIcon(make_glyph_icon("playlist", "#3a3a3c", 16))
+        self.up_next_btn.setIconSize(QSize(16, 16))
+        self.up_next_btn.clicked.connect(self.open_up_next)
+        tb_layout.addWidget(self.up_next_btn)
+        tb_layout.addSpacing(5)
 
         # Zentrales Wiedergabefeld
         lcd = QFrame()
@@ -470,6 +617,10 @@ class TuneSyncMainWindow(QMainWindow):
         self.search_box.setToolTip("Suchen")
         self.search_box.setFixedWidth(165)
         self.search_box.textChanged.connect(self._on_search_changed)
+        self._search_debounce_timer = QTimer(self)
+        self._search_debounce_timer.setSingleShot(True)
+        self._search_debounce_timer.setInterval(180)
+        self._search_debounce_timer.timeout.connect(self._apply_search)
         tb_layout.addWidget(self.search_box)
 
         main_v.addWidget(top_bar)
@@ -490,6 +641,8 @@ class TuneSyncMainWindow(QMainWindow):
         self.sidebar.setIndentation(8)
         self.sidebar.setIconSize(QSize(16, 16))
         self.sidebar.itemClicked.connect(self._on_sidebar_clicked)
+        self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.sidebar.customContextMenuRequested.connect(self._sidebar_context_menu)
         left_v.addWidget(self.sidebar, 1)
 
         # Ein einziger "+"-Button mit Kontextmenü unten links (wie Apple Music / Finder)
@@ -567,6 +720,9 @@ class TuneSyncMainWindow(QMainWindow):
         menu.addSeparator()
         a_pod = menu.addAction(make_glyph_icon("podcast", "#3a3a3c", 15), tr("menu.subscribe_podcast"))
         a_pod.triggered.connect(self.open_podcast_directory)
+        menu.addSeparator()
+        a_station = menu.addAction(make_glyph_icon("playlist", "#3a3a3c", 15), tr("station.new_title"))
+        a_station.triggered.connect(lambda: self.open_podcast_station_dialog(None))
         menu.exec(self.add_source_btn.mapToGlobal(self.add_source_btn.rect().topLeft()))
 
     # ---------------- Musik- & Medien-Seite (Icon-First) ----------------
@@ -607,6 +763,7 @@ class TuneSyncMainWindow(QMainWindow):
         # Reine Icon-Darstellungsschalter: Spalten | Liste | Alben
         self.btn_col_browser = QPushButton()
         self.btn_col_browser.setObjectName("SegBtn")
+        self.btn_col_browser.setAccessibleName(tr("view.column_browser"))
         self.btn_col_browser.setIcon(make_glyph_icon("columns", "#3a3a3c", 16))
         self.btn_col_browser.setIconSize(QSize(16, 16))
         self.btn_col_browser.setCheckable(True)
@@ -616,6 +773,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.btn_music_list = QPushButton()
         self.btn_music_list.setObjectName("SegBtn")
+        self.btn_music_list.setAccessibleName(tr("view.list"))
         self.btn_music_list.setIcon(make_glyph_icon("list_view", "#3a3a3c", 16))
         self.btn_music_list.setIconSize(QSize(16, 16))
         self.btn_music_list.setCheckable(True)
@@ -624,6 +782,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.btn_music_grid = QPushButton()
         self.btn_music_grid.setObjectName("SegBtn")
+        self.btn_music_grid.setAccessibleName(tr("view.albums"))
         self.btn_music_grid.setIcon(make_glyph_icon("grid_view", "#3a3a3c", 16))
         self.btn_music_grid.setIconSize(QSize(16, 16))
         self.btn_music_grid.setCheckable(True)
@@ -667,7 +826,7 @@ class TuneSyncMainWindow(QMainWindow):
         hl.addWidget(btn_add_files)
         v.addWidget(header)
 
-        # 3-Spalten-Browser (selbsterklärend durch den Inhalt selbst, ohne zusätzliche Überschriften)
+        # Fünfstufiger Spaltenbrowser; die Werte dienen als selbsterklärende Überschriften.
         self.column_browser_frame = QFrame(page)
         self.column_browser_frame.setObjectName("ColumnBrowser")
         self.column_browser_frame.setFixedHeight(156)
@@ -678,13 +837,31 @@ class TuneSyncMainWindow(QMainWindow):
         self.col_genres_list = QListWidget(self.column_browser_frame)
         self.col_artists_list = QListWidget(self.column_browser_frame)
         self.col_albums_list = QListWidget(self.column_browser_frame)
+        self.col_album_artists_list = QListWidget(self.column_browser_frame)
+        self.col_years_list = QListWidget(self.column_browser_frame)
+        for browser_list in (
+            self.col_genres_list,
+            self.col_artists_list,
+            self.col_albums_list,
+            self.col_album_artists_list,
+            self.col_years_list,
+        ):
+            browser_list.setAlternatingRowColors(True)
+            browser_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self.col_genres_list.currentRowChanged.connect(self._on_col_genre_changed)
         self.col_artists_list.currentRowChanged.connect(self._on_col_artist_changed)
         self.col_albums_list.currentRowChanged.connect(self._on_col_album_changed)
+        self.col_album_artists_list.currentRowChanged.connect(self._on_col_album_artist_changed)
+        self.col_years_list.currentRowChanged.connect(self._on_col_year_changed)
 
-        cb_lay.addWidget(self.col_genres_list, 1)
-        cb_lay.addWidget(self.col_artists_list, 1)
-        cb_lay.addWidget(self.col_albums_list, 1)
+        for browser_list in (
+            self.col_genres_list,
+            self.col_artists_list,
+            self.col_albums_list,
+            self.col_album_artists_list,
+            self.col_years_list,
+        ):
+            cb_lay.addWidget(browser_list, 1)
 
         self.column_browser_frame.setVisible(False)
         v.addWidget(self.column_browser_frame)
@@ -716,6 +893,9 @@ class TuneSyncMainWindow(QMainWindow):
         hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionsClickable(True)
+        hdr.setSortIndicator(1, Qt.SortOrder.AscendingOrder)
+        self.tracks_table.setSortingEnabled(True)
         self.music_view_stack.addWidget(self.tracks_table)
 
         self.album_grid = QListWidget()
@@ -760,6 +940,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.only_unplayed_chk = QPushButton()
         self.only_unplayed_chk.setObjectName("SegBtn")
+        self.only_unplayed_chk.setAccessibleName(tr("pod.filter_unplayed_label"))
         self.only_unplayed_chk.setIcon(make_glyph_icon("dot_unread", "#0066d6", 14))
         self.only_unplayed_chk.setIconSize(QSize(14, 14))
         self.only_unplayed_chk.setCheckable(True)
@@ -770,6 +951,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.btn_pod_shows = QPushButton()
         self.btn_pod_shows.setObjectName("SegBtn")
+        self.btn_pod_shows.setAccessibleName(tr("pod.view_shows"))
         self.btn_pod_shows.setIcon(make_glyph_icon("podcast_shows_list", "#3a3a3c", 16))
         self.btn_pod_shows.setIconSize(QSize(16, 16))
         self.btn_pod_shows.setCheckable(True)
@@ -778,6 +960,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.btn_pod_list = QPushButton()
         self.btn_pod_list.setObjectName("SegBtn")
+        self.btn_pod_list.setAccessibleName(tr("pod.view_episodes"))
         self.btn_pod_list.setIcon(make_glyph_icon("list_view", "#3a3a3c", 16))
         self.btn_pod_list.setIconSize(QSize(16, 16))
         self.btn_pod_list.setCheckable(True)
@@ -785,6 +968,7 @@ class TuneSyncMainWindow(QMainWindow):
 
         self.btn_pod_grid = QPushButton()
         self.btn_pod_grid.setObjectName("SegBtn")
+        self.btn_pod_grid.setAccessibleName(tr("pod.view_grid"))
         self.btn_pod_grid.setIcon(make_glyph_icon("grid_view", "#3a3a3c", 16))
         self.btn_pod_grid.setIconSize(QSize(16, 16))
         self.btn_pod_grid.setCheckable(True)
@@ -881,6 +1065,9 @@ class TuneSyncMainWindow(QMainWindow):
         ehdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         ehdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         ehdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        ehdr.setSectionsClickable(True)
+        ehdr.setSortIndicator(1, Qt.SortOrder.AscendingOrder)
+        self.episodes_table.setSortingEnabled(True)
         v_split.addWidget(self.episodes_table)
 
         notes_frame = QFrame()
@@ -976,6 +1163,18 @@ class TuneSyncMainWindow(QMainWindow):
                     sub_it.setIcon(0, make_glyph_icon("podcast", "#7c7c82", 14))
                     sub_it.setData(0, Qt.ItemDataRole.UserRole, ("podcast_sub", int(p["id"])))
 
+        stations = self.db.list_podcast_stations()
+        if stations:
+            station_root = QTreeWidgetItem(self.sidebar, [tr("sidebar.podcast_stations")])
+            station_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            for station in stations:
+                unread = int(station.get("unplayed_count") or 0)
+                label = f"{station['name']}  {unread}" if unread else station["name"]
+                item = QTreeWidgetItem(station_root, [label])
+                item.setIcon(0, make_glyph_icon("playlist", "#515154", 15))
+                item.setToolTip(0, tr("station.station_tooltip").format(count=station.get("podcast_count", 0)))
+                item.setData(0, Qt.ItemDataRole.UserRole, ("podcast_station", int(station["id"])))
+
         if self._devices_by_udid:
             dev_root = QTreeWidgetItem(self.sidebar, [tr("sidebar.devices")])
             dev_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -1026,8 +1225,15 @@ class TuneSyncMainWindow(QMainWindow):
                 self._album_filter = None
                 self.show_media_view(str(val))
         elif cat == "podcast_sub":
+            self._current_station_id = None
             self.set_podcast_display_style("list")
             self.show_podcast_view(int(val))
+        elif cat == "podcast_station":
+            self._current_podcast_id = None
+            self._current_station_id = int(val)
+            self._current_view_mode = "podcasts"
+            self.stack.setCurrentWidget(self.podcast_page)
+            self.set_podcast_display_style("list")
         elif cat == "playlist":
             self._album_filter = None
             self.show_playlist_view(int(val))
@@ -1036,6 +1242,60 @@ class TuneSyncMainWindow(QMainWindow):
             if dev:
                 self.device_page.load_device(dev)
                 self.stack.setCurrentWidget(self.device_page)
+
+    def _sidebar_context_menu(self, pos) -> None:
+        item = self.sidebar.itemAt(pos)
+        payload = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+        if not payload:
+            return
+        category, value = payload
+        if category != "podcast_station":
+            return
+        menu = QMenu(self)
+        edit_action = menu.addAction(tr("station.edit_title"))
+        edit_action.triggered.connect(lambda: self.open_podcast_station_dialog(int(value)))
+        delete_action = menu.addAction(tr("station.delete"))
+        delete_action.triggered.connect(lambda: self._delete_podcast_station(int(value)))
+        menu.exec(self.sidebar.viewport().mapToGlobal(pos))
+
+    def _delete_podcast_station(self, station_id: int) -> None:
+        station = self.db.get_podcast_station(station_id)
+        if not station:
+            return
+        answer = QMessageBox.question(
+            self, tr("station.delete"), tr("station.confirm_delete").format(name=station["name"])
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.db.delete_podcast_station(station_id)
+        if self._current_station_id == station_id:
+            self._current_station_id = None
+            self.set_podcast_display_style("shows_list")
+        self.reload_sidebar()
+
+    def open_podcast_station_dialog(self, station_id: Optional[int] = None) -> None:
+        dialog = PodcastStationDialog(self.db, station_id=station_id, parent=self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        name, podcast_ids, only_unplayed, max_episodes = dialog.values()
+        try:
+            if station_id is None:
+                new_id = self.db.create_podcast_station(
+                    name, podcast_ids, only_unplayed=only_unplayed, max_episodes=max_episodes
+                )
+                self._current_station_id = new_id
+            else:
+                self.db.update_podcast_station(
+                    station_id, name, podcast_ids, only_unplayed=only_unplayed, max_episodes=max_episodes
+                )
+        except Exception as exc:
+            QMessageBox.warning(self, tr("station.name"), str(exc))
+            return
+        self.reload_sidebar()
+        self._current_podcast_id = None
+        self._current_view_mode = "podcasts"
+        self.stack.setCurrentWidget(self.podcast_page)
+        self.set_podcast_display_style("list")
 
     # ---------------- Ansichts-Umschaltung ----------------
     def _switch_active_display_style(self, style: str) -> None:
@@ -1083,6 +1343,8 @@ class TuneSyncMainWindow(QMainWindow):
     def show_media_view(self, media_kind: str) -> None:
         self._current_view_mode = media_kind
         self._current_playlist_id = None
+        self._current_station_id = None
+        self._current_podcast_id = None
         self.edit_smart_pl_btn.setVisible(False)
         titles = {
             "music": tr("sidebar.music"),
@@ -1096,6 +1358,8 @@ class TuneSyncMainWindow(QMainWindow):
 
     def show_playlist_view(self, playlist_id: int) -> None:
         self._current_view_mode = "playlist"
+        self._current_station_id = None
+        self._current_podcast_id = None
         self._current_playlist_id = playlist_id
         pl = self.db.get_playlist(playlist_id)
         is_smart = bool(pl and pl.get("is_smart"))
@@ -1118,6 +1382,8 @@ class TuneSyncMainWindow(QMainWindow):
             self._col_genre_filter = None
             self._col_artist_filter = None
             self._col_album_filter = None
+            self._col_album_artist_filter = None
+            self._col_year_filter = None
         else:
             if self._music_display_style != "list":
                 self.set_music_display_style("list")
@@ -1135,84 +1401,116 @@ class TuneSyncMainWindow(QMainWindow):
             return
         self._updating_column_browser = True
         try:
-            genres = sorted({(t.get("genre") or "").strip() for t in base_tracks if (t.get("genre") or "").strip()})
-            self.col_genres_list.clear()
-            all_g_item = QListWidgetItem(f"{tr('col.all_genres')} ({len(genres)})")
-            all_g_item.setData(Qt.ItemDataRole.UserRole, None)
-            self.col_genres_list.addItem(all_g_item)
-            sel_g_row = 0
-            for idx, g in enumerate(genres, start=1):
-                it = QListWidgetItem(g)
-                it.setData(Qt.ItemDataRole.UserRole, g)
-                self.col_genres_list.addItem(it)
-                if self._col_genre_filter == g:
-                    sel_g_row = idx
-            if sel_g_row == 0:
-                self._col_genre_filter = None
-            self.col_genres_list.setCurrentRow(sel_g_row)
-
             after_genre = [
-                t for t in base_tracks if not self._col_genre_filter or (t.get("genre") or "").strip() == self._col_genre_filter
+                track for track in base_tracks
+                if not self._col_genre_filter or (track.get("genre") or "").strip() == self._col_genre_filter
             ]
-            artists = sorted({(t.get("artist") or "").strip() for t in after_genre if (t.get("artist") or "").strip()})
-            self.col_artists_list.clear()
-            all_ar_item = QListWidgetItem(f"{tr('col.all_artists')} ({len(artists)})")
-            all_ar_item.setData(Qt.ItemDataRole.UserRole, None)
-            self.col_artists_list.addItem(all_ar_item)
-            sel_ar_row = 0
-            for idx, ar in enumerate(artists, start=1):
-                it = QListWidgetItem(ar)
-                it.setData(Qt.ItemDataRole.UserRole, ar)
-                self.col_artists_list.addItem(it)
-                if self._col_artist_filter == ar:
-                    sel_ar_row = idx
-            if sel_ar_row == 0:
-                self._col_artist_filter = None
-            self.col_artists_list.setCurrentRow(sel_ar_row)
-
             after_artist = [
-                t for t in after_genre if not self._col_artist_filter or (t.get("artist") or "").strip() == self._col_artist_filter
+                track for track in after_genre
+                if not self._col_artist_filter or (track.get("artist") or "").strip() == self._col_artist_filter
             ]
-            albums = sorted({(t.get("album") or "").strip() for t in after_artist if (t.get("album") or "").strip()})
-            self.col_albums_list.clear()
-            all_al_item = QListWidgetItem(f"{tr('col.all_albums')} ({len(albums)})")
-            all_al_item.setData(Qt.ItemDataRole.UserRole, None)
-            self.col_albums_list.addItem(all_al_item)
-            sel_al_row = 0
-            for idx, al in enumerate(albums, start=1):
-                it = QListWidgetItem(al)
-                it.setData(Qt.ItemDataRole.UserRole, al)
-                self.col_albums_list.addItem(it)
-                if self._col_album_filter == al:
-                    sel_al_row = idx
-            if sel_al_row == 0:
-                self._col_album_filter = None
-            self.col_albums_list.setCurrentRow(sel_al_row)
+            after_album = [
+                track for track in after_artist
+                if not self._col_album_filter or (track.get("album") or "").strip() == self._col_album_filter
+            ]
+
+            def fill_list(widget: QListWidget, values: list[Any], label_key: str, selected: Any) -> Any:
+                widget.clear()
+                all_item = QListWidgetItem(f"{tr(label_key)} ({len(values)})")
+                all_item.setData(Qt.ItemDataRole.UserRole, None)
+                widget.addItem(all_item)
+                selected_row = 0
+                for row, value in enumerate(values, start=1):
+                    item = QListWidgetItem(str(value))
+                    item.setData(Qt.ItemDataRole.UserRole, value)
+                    widget.addItem(item)
+                    if selected is not None and value == selected:
+                        selected_row = row
+                if selected_row == 0:
+                    selected = None
+                widget.setCurrentRow(selected_row)
+                return selected
+
+            genres = sorted({(t.get("genre") or "").strip() for t in base_tracks if (t.get("genre") or "").strip()}, key=str.casefold)
+            self._col_genre_filter = fill_list(self.col_genres_list, genres, "col.all_genres", self._col_genre_filter)
+            after_genre = [
+                track for track in base_tracks
+                if not self._col_genre_filter or (track.get("genre") or "").strip() == self._col_genre_filter
+            ]
+
+            artists = sorted({(t.get("artist") or "").strip() for t in after_genre if (t.get("artist") or "").strip()}, key=str.casefold)
+            self._col_artist_filter = fill_list(self.col_artists_list, artists, "col.all_artists", self._col_artist_filter)
+            after_artist = [
+                track for track in after_genre
+                if not self._col_artist_filter or (track.get("artist") or "").strip() == self._col_artist_filter
+            ]
+
+            albums = sorted({(t.get("album") or "").strip() for t in after_artist if (t.get("album") or "").strip()}, key=str.casefold)
+            self._col_album_filter = fill_list(self.col_albums_list, albums, "col.all_albums", self._col_album_filter)
+            after_album = [
+                track for track in after_artist
+                if not self._col_album_filter or (track.get("album") or "").strip() == self._col_album_filter
+            ]
+
+            album_artists = sorted(
+                {((t.get("album_artist") or "").strip() or (t.get("artist") or "").strip()) for t in after_album}
+                - {""},
+                key=str.casefold,
+            )
+            self._col_album_artist_filter = fill_list(
+                self.col_album_artists_list, album_artists, "col.all_album_artists", self._col_album_artist_filter
+            )
+            after_album_artist = [
+                track for track in after_album
+                if not self._col_album_artist_filter
+                or ((track.get("album_artist") or "").strip() or (track.get("artist") or "").strip()) == self._col_album_artist_filter
+            ]
+
+            years = sorted({int(t.get("year") or 0) for t in after_album_artist if int(t.get("year") or 0) > 0})
+            self._col_year_filter = fill_list(self.col_years_list, years, "col.all_years", self._col_year_filter)
         finally:
             self._updating_column_browser = False
 
     def _on_col_genre_changed(self, row: int) -> None:
         if self._updating_column_browser or row < 0:
             return
-        it = self.col_genres_list.item(row)
-        self._col_genre_filter = it.data(Qt.ItemDataRole.UserRole) if it else None
-        self._col_artist_filter = None
-        self._col_album_filter = None
+        item = self.col_genres_list.item(row)
+        self._col_genre_filter = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self._col_artist_filter = self._col_album_filter = self._col_album_artist_filter = None
+        self._col_year_filter = None
         self._populate_tracks_table()
 
     def _on_col_artist_changed(self, row: int) -> None:
         if self._updating_column_browser or row < 0:
             return
-        it = self.col_artists_list.item(row)
-        self._col_artist_filter = it.data(Qt.ItemDataRole.UserRole) if it else None
-        self._col_album_filter = None
+        item = self.col_artists_list.item(row)
+        self._col_artist_filter = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self._col_album_filter = self._col_album_artist_filter = None
+        self._col_year_filter = None
         self._populate_tracks_table()
 
     def _on_col_album_changed(self, row: int) -> None:
         if self._updating_column_browser or row < 0:
             return
-        it = self.col_albums_list.item(row)
-        self._col_album_filter = it.data(Qt.ItemDataRole.UserRole) if it else None
+        item = self.col_albums_list.item(row)
+        self._col_album_filter = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self._col_album_artist_filter = None
+        self._col_year_filter = None
+        self._populate_tracks_table()
+
+    def _on_col_album_artist_changed(self, row: int) -> None:
+        if self._updating_column_browser or row < 0:
+            return
+        item = self.col_album_artists_list.item(row)
+        self._col_album_artist_filter = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self._col_year_filter = None
+        self._populate_tracks_table()
+
+    def _on_col_year_changed(self, row: int) -> None:
+        if self._updating_column_browser or row < 0:
+            return
+        item = self.col_years_list.item(row)
+        self._col_year_filter = item.data(Qt.ItemDataRole.UserRole) if item else None
         self._populate_tracks_table()
 
     def _populate_music_views(self) -> None:
@@ -1256,6 +1554,44 @@ class TuneSyncMainWindow(QMainWindow):
         self.clear_album_btn.setVisible(True)
         self.set_music_display_style("list")
 
+    def _track_by_table_row(self, row: int) -> Optional[dict[str, Any]]:
+        if row < 0 or row >= self.tracks_table.rowCount():
+            return None
+        id_item = self.tracks_table.item(row, 0)
+        track_id = id_item.data(Qt.ItemDataRole.UserRole) if id_item else None
+        if track_id is None:
+            return None
+        return next((track for track in self._displayed_tracks if int(track["id"]) == int(track_id)), None)
+
+    def _track_table_order(self) -> list[dict[str, Any]]:
+        by_id = {int(track["id"]): track for track in self._displayed_tracks}
+        result = []
+        for row in range(self.tracks_table.rowCount()):
+            item = self.tracks_table.item(row, 0)
+            track_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+            if track_id is not None and int(track_id) in by_id:
+                result.append(by_id[int(track_id)])
+        return result or list(self._displayed_tracks)
+
+    def _episode_by_table_row(self, row: int) -> Optional[dict[str, Any]]:
+        if row < 0 or row >= self.episodes_table.rowCount():
+            return None
+        id_item = self.episodes_table.item(row, 0)
+        episode_id = id_item.data(Qt.ItemDataRole.UserRole) if id_item else None
+        if episode_id is None:
+            return None
+        return next((episode for episode in self._displayed_episodes if int(episode["id"]) == int(episode_id)), None)
+
+    def _episode_table_order(self) -> list[dict[str, Any]]:
+        by_id = {int(episode["id"]): episode for episode in self._displayed_episodes}
+        result = []
+        for row in range(self.episodes_table.rowCount()):
+            item = self.episodes_table.item(row, 0)
+            episode_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+            if episode_id is not None and int(episode_id) in by_id:
+                result.append(by_id[int(episode_id)])
+        return result or list(self._displayed_episodes)
+
     def _populate_tracks_table(self) -> None:
         base_tracks = self._base_tracks_for_current_context()
         if self._column_browser_visible:
@@ -1264,63 +1600,93 @@ class TuneSyncMainWindow(QMainWindow):
         tracks = base_tracks
         if self._album_filter is not None:
             alb_name, _art = self._album_filter
-            tracks = [t for t in tracks if (t.get("album") or "") == alb_name]
+            tracks = [track for track in tracks if (track.get("album") or "") == alb_name]
 
         if self._column_browser_visible:
             if self._col_genre_filter:
-                tracks = [t for t in tracks if (t.get("genre") or "").strip() == self._col_genre_filter]
+                tracks = [track for track in tracks if (track.get("genre") or "").strip() == self._col_genre_filter]
             if self._col_artist_filter:
-                tracks = [t for t in tracks if (t.get("artist") or "").strip() == self._col_artist_filter]
+                tracks = [track for track in tracks if (track.get("artist") or "").strip() == self._col_artist_filter]
             if self._col_album_filter:
-                tracks = [t for t in tracks if (t.get("album") or "").strip() == self._col_album_filter]
+                tracks = [track for track in tracks if (track.get("album") or "").strip() == self._col_album_filter]
+            if self._col_album_artist_filter:
+                tracks = [
+                    track for track in tracks
+                    if ((track.get("album_artist") or "").strip() or (track.get("artist") or "").strip()) == self._col_album_artist_filter
+                ]
+            if self._col_year_filter:
+                tracks = [track for track in tracks if int(track.get("year") or 0) == int(self._col_year_filter)]
 
         self._displayed_tracks = tracks
+        header = self.tracks_table.horizontalHeader()
+        sort_col = header.sortIndicatorSection()
+        sort_order = header.sortIndicatorOrder()
+        self.tracks_table.setSortingEnabled(False)
         self.tracks_table.blockSignals(True)
+        self.tracks_table.clearContents()
         self.tracks_table.setRowCount(len(tracks))
         total_sec = 0.0
-        rating_cache = {i: make_rating_icon(i) for i in range(6)}
+        rating_cache = {index: make_rating_icon(index) for index in range(6)}
 
-        for r, t in enumerate(tracks):
-            total_sec += float(t.get("duration_sec") or 0)
+        for row, track in enumerate(tracks):
+            duration = float(track.get("duration_sec") or 0)
+            total_sec += duration
 
-            chk_item = QTableWidgetItem()
-            chk_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            chk_item.setCheckState(Qt.CheckState.Checked if t.get("checked", 1) else Qt.CheckState.Unchecked)
-            chk_item.setData(Qt.ItemDataRole.UserRole, int(t["id"]))
-            self.tracks_table.setItem(r, 0, chk_item)
+            checked_item = QTableWidgetItem()
+            checked_item.setFlags(
+                Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+            )
+            checked_item.setCheckState(
+                Qt.CheckState.Checked if track.get("checked", 1) else Qt.CheckState.Unchecked
+            )
+            checked_item.setData(Qt.ItemDataRole.UserRole, int(track["id"]))
+            self.tracks_table.setItem(row, 0, checked_item)
 
-            self.tracks_table.setItem(r, 1, QTableWidgetItem(t["title"]))
-            dur_it = QTableWidgetItem(_fmt_duration(float(t.get("duration_sec") or 0)))
-            dur_it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.tracks_table.setItem(r, 2, dur_it)
-            self.tracks_table.setItem(r, 3, QTableWidgetItem(t.get("artist") or ""))
-            self.tracks_table.setItem(r, 4, QTableWidgetItem(t.get("album") or ""))
-            self.tracks_table.setItem(r, 5, QTableWidgetItem(t.get("genre") or ""))
+            title = track.get("title") or ""
+            self.tracks_table.setItem(row, 1, SortableTableWidgetItem(title, title.casefold()))
+            duration_item = SortableTableWidgetItem(_fmt_duration(duration), duration)
+            duration_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.tracks_table.setItem(row, 2, duration_item)
+            artist = track.get("artist") or ""
+            album = track.get("album") or ""
+            genre = track.get("genre") or ""
+            self.tracks_table.setItem(row, 3, SortableTableWidgetItem(artist, artist.casefold()))
+            self.tracks_table.setItem(row, 4, SortableTableWidgetItem(album, album.casefold()))
+            self.tracks_table.setItem(row, 5, SortableTableWidgetItem(genre, genre.casefold()))
 
-            plays = int(t.get("play_count") or 0)
-            pc_it = QTableWidgetItem(str(plays) if plays > 0 else "")
-            pc_it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.tracks_table.setItem(r, 6, pc_it)
+            plays = int(track.get("play_count") or 0)
+            play_item = SortableTableWidgetItem(str(plays) if plays > 0 else "", plays)
+            play_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.tracks_table.setItem(row, 6, play_item)
 
-            rating_val = max(0, min(5, int(t.get("rating") or 0)))
-            rate_it = QTableWidgetItem("")
-            if rating_val > 0:
-                rate_it.setIcon(rating_cache[rating_val])
-            self.tracks_table.setItem(r, 7, rate_it)
+            rating = max(0, min(5, int(track.get("rating") or 0)))
+            rating_item = SortableTableWidgetItem("", rating)
+            if rating > 0:
+                rating_item.setIcon(rating_cache[rating])
+            self.tracks_table.setItem(row, 7, rating_item)
 
         self.tracks_table.blockSignals(False)
-        self.summary_stats_lbl.setText(
-            f"{len(tracks)} · {_fmt_duration(total_sec)}" if tracks else ""
-        )
+        self.tracks_table.setSortingEnabled(True)
+        if 0 <= sort_col < self.tracks_table.columnCount():
+            self.tracks_table.sortItems(sort_col, sort_order)
+        self.summary_stats_lbl.setText(f"{len(tracks)} · {_fmt_duration(total_sec)}" if tracks else "")
 
     # ---------------- Podcast-Ansicht ----------------
     def show_podcast_view(self, podcast_id: Optional[int]) -> None:
         self._current_view_mode = "podcasts"
         self._current_podcast_id = podcast_id
+        self._current_station_id = None
         self.stack.setCurrentWidget(self.podcast_page)
         self.reload_podcast_view()
 
     def reload_podcast_view(self) -> None:
+        if self._current_station_id is not None and self._podcast_display_style != "list":
+            self._podcast_display_style = "list"
+            self.btn_pod_shows.setChecked(False)
+            self.btn_pod_list.setChecked(True)
+            self.btn_pod_grid.setChecked(False)
+            self.podcast_view_stack.setCurrentIndex(0)
+
         self.clear_pod_show_btn.setVisible(self._current_podcast_id is not None and self._podcast_display_style == "list")
 
         if self._podcast_display_style == "shows_list":
@@ -1356,6 +1722,7 @@ class TuneSyncMainWindow(QMainWindow):
             return
 
         pid = self._current_podcast_id
+        station_id = self._current_station_id
         if pid is not None:
             pod = self.db.get_podcast(pid)
             if pod:
@@ -1369,54 +1736,82 @@ class TuneSyncMainWindow(QMainWindow):
             else:
                 self._current_podcast_id = None
                 self.pod_settings_bar.setVisible(False)
+        elif station_id is not None:
+            station = self.db.get_podcast_station(station_id)
+            self.pod_header_lbl.setText(station["name"] if station else tr("sidebar.podcast_stations"))
+            self.pod_settings_bar.setVisible(False)
         else:
             self.pod_header_lbl.setText(tr("sidebar.podcasts"))
             self.pod_settings_bar.setVisible(False)
 
-        eps = self.db.list_episodes(
-            podcast_id=self._current_podcast_id,
-            only_unplayed=self.only_unplayed_chk.isChecked(),
-            search=self.search_box.text(),
-        )
+        if station_id is not None:
+            eps = self.db.list_station_episodes(
+                station_id,
+                only_unplayed=self.only_unplayed_chk.isChecked(),
+                search=self.search_box.text(),
+            )
+        else:
+            eps = self.db.list_episodes(
+                podcast_id=self._current_podcast_id,
+                only_unplayed=self.only_unplayed_chk.isChecked(),
+                search=self.search_box.text(),
+            )
         self._displayed_episodes = eps
         active_job_map = {j.episode_id: j for j in self.download_mgr.list_jobs()}
+        header = self.episodes_table.horizontalHeader()
+        sort_col = header.sortIndicatorSection()
+        sort_order = header.sortIndicatorOrder()
+        self.episodes_table.setSortingEnabled(False)
+        self.episodes_table.blockSignals(True)
+        self.episodes_table.clearContents()
         self.episodes_table.setRowCount(len(eps))
 
         unread_icon = make_glyph_icon("dot_unread", "#007aff", 12)
         ico_local = make_glyph_icon("check_circle", "#34c759", 15)
         ico_dl = make_glyph_icon("download", "#007aff", 15)
+        ico_paused = make_glyph_icon("pause", "#ff9500", 15)
         ico_cloud = make_glyph_icon("cloud", "#86868b", 15)
 
         for r, ep in enumerate(eps):
             eid = int(ep["id"])
-            dot_it = QTableWidgetItem("")
+            dot_it = SortableTableWidgetItem("", float(ep.get("pub_timestamp") or 0))
+            dot_it.setData(Qt.ItemDataRole.UserRole, eid)
             if not ep.get("played"):
                 dot_it.setIcon(unread_icon)
             self.episodes_table.setItem(r, 0, dot_it)
-            self.episodes_table.setItem(r, 1, QTableWidgetItem(ep["title"]))
-            self.episodes_table.setItem(r, 2, QTableWidgetItem(ep.get("podcast_title") or ""))
-            self.episodes_table.setItem(r, 3, QTableWidgetItem((ep.get("pub_date") or "")[:10]))
-            dur_it = QTableWidgetItem(_fmt_duration(float(ep.get("duration_sec") or 0)))
+            self.episodes_table.setItem(r, 1, SortableTableWidgetItem(ep["title"], ep["title"].casefold()))
+            podcast_title = ep.get("podcast_title") or ""
+            self.episodes_table.setItem(r, 2, SortableTableWidgetItem(podcast_title, podcast_title.casefold()))
+            pub_date = (ep.get("pub_date") or "")[:10]
+            self.episodes_table.setItem(r, 3, SortableTableWidgetItem(pub_date, float(ep.get("pub_timestamp") or 0)))
+            duration = float(ep.get("duration_sec") or 0)
+            dur_it = SortableTableWidgetItem(_fmt_duration(duration), duration)
             dur_it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.episodes_table.setItem(r, 4, dur_it)
 
-            # Reine Symbol-Statusspalte (Lokal vs. Cloud/Stream vs. Lädt)
             job = active_job_map.get(eid)
-            sz = _fmt_size(int(ep.get("file_size") or 0))
-            st_it = QTableWidgetItem("")
+            size_text = _fmt_size(int(ep.get("file_size") or 0))
+            st_it = SortableTableWidgetItem("", 1 if ep.get("downloaded") else 0)
             if ep.get("downloaded") and ep.get("local_path"):
                 st_it.setIcon(ico_local)
-                st_it.setToolTip(f"Lokal ({sz})" if sz else "Lokal")
+                st_it.setToolTip(f"{tr('dl.finished')} ({size_text})" if size_text else tr("dl.finished"))
             elif job and job.status in ("downloading", "queued"):
                 pct = int(min(100, round((job.bytes_done / max(1, job.bytes_total)) * 100))) if job.bytes_total > 0 else 0
                 st_it.setIcon(ico_dl)
-                if pct > 0:
-                    st_it.setText(f"{pct}%")
-                st_it.setToolTip("Lädt…")
+                st_it.setText(f"{pct}%" if pct > 0 else "")
+                st_it.setToolTip(tr("dl.downloading"))
+            elif job and job.status == "paused":
+                st_it.setIcon(ico_paused)
+                st_it.setToolTip(tr("dl.paused"))
             else:
                 st_it.setIcon(ico_cloud)
-                st_it.setToolTip(f"Stream ({sz})" if sz else "Stream")
+                st_it.setToolTip(f"{tr('dl.stream')} ({size_text})" if size_text else tr("dl.stream"))
             self.episodes_table.setItem(r, 5, st_it)
+
+        self.episodes_table.blockSignals(False)
+        self.episodes_table.setSortingEnabled(True)
+        if 0 <= sort_col < self.episodes_table.columnCount():
+            self.episodes_table.sortItems(sort_col, sort_order)
 
         dl_cnt = sum(1 for e in eps if e.get("downloaded"))
         self.summary_stats_lbl.setText(f"{dl_cnt} / {len(eps)}" if eps else "")
@@ -1434,14 +1829,12 @@ class TuneSyncMainWindow(QMainWindow):
             self.set_podcast_display_style("list")
 
     def _play_podcast_episode_by_dict(self, ep: dict[str, Any], artwork_local: str = "") -> None:
-        src = (
-            ep["local_path"]
-            if (ep.get("downloaded") and ep.get("local_path") and Path(ep["local_path"]).exists())
-            else ep["audio_url"]
-        )
-        self._playing_episode_id = int(ep["id"])
-        self._set_now_playing_ui(ep["title"], ep.get("podcast_title") or "", artwork_local)
-        self.player.play_source(src, float(ep.get("duration_sec") or 0), float(ep.get("playback_position_sec") or 0))
+        entry = self._episode_queue_entry(ep)
+        if artwork_local:
+            entry["artwork_path"] = artwork_local
+        self._play_queue = [entry]
+        self._queue_index = 0
+        self._start_queue_item(0)
 
     def _populate_podcast_shows_rich_list(self) -> None:
         """Baut die klassische iTunes-Podcast-Listenansicht auf:
@@ -1456,16 +1849,19 @@ class TuneSyncMainWindow(QMainWindow):
                 or q in (p.get("author") or "").lower()
                 or q in (p.get("description") or "").lower()
             ]
-        if self.only_unplayed_chk.isChecked():
+        only_unplayed = self.only_unplayed_chk.isChecked()
+        if only_unplayed:
             pods = [p for p in pods if int(p.get("unplayed_count") or 0) > 0]
+            latest_unplayed = self.db.list_latest_episodes_by_podcast(only_unplayed=True)
+            latest_all = self.db.list_latest_episodes_by_podcast()
+        else:
+            latest_all = self.db.list_latest_episodes_by_podcast()
+            latest_unplayed = latest_all
 
         self.podcast_shows_list.clear()
         for pod in pods:
             pid = int(pod["id"])
-            eps = self.db.list_episodes(podcast_id=pid, only_unplayed=self.only_unplayed_chk.isChecked())
-            if not eps:
-                eps = self.db.list_episodes(podcast_id=pid)
-            latest_ep = eps[0] if eps else None
+            latest_ep = latest_unplayed.get(pid) or latest_all.get(pid)
 
             row_widget = QWidget()
             row_widget.setStyleSheet("background: transparent;")
@@ -1613,25 +2009,104 @@ class TuneSyncMainWindow(QMainWindow):
     def _quit_completely(self) -> None:
         self._force_quit = True
         self.mini_player.close()
-        if self.tray_icon:
-            self.tray_icon.hide()
-        QApplication.quit()
+        self.close()
+
+    def _running_background_workers(self) -> list[QThread]:
+        workers = (self._refresh_worker, self._device_scan_worker, self._library_import_worker)
+        return [worker for worker in workers if worker is not None and worker.isRunning()]
+
+    def _close_when_workers_finish(self) -> None:
+        for worker in self._running_background_workers():
+            worker_key = id(worker)
+            if worker_key not in self._close_waiting_workers:
+                self._close_waiting_workers.add(worker_key)
+                worker.finished.connect(lambda w=worker: self._resume_close_after_workers(w))
+
+    def _resume_close_after_workers(self, worker: Optional[QThread] = None) -> None:
+        if worker is not None:
+            self._close_waiting_workers.discard(id(worker))
+        if self._running_background_workers():
+            self._close_when_workers_finish()
+            return
+        self._close_waiting_workers.clear()
+        QTimer.singleShot(0, self.close)
+
+    def _maybe_finish_quit_after_downloads(self) -> None:
+        if (
+            self._quit_after_downloads
+            and not self._quit_close_scheduled
+            and self.download_mgr.active_count == 0
+            and self.download_mgr.running_worker_count == 0
+        ):
+            self._quit_close_scheduled = True
+            QTimer.singleShot(0, self._close_after_download_shutdown)
+
+    def _close_after_download_shutdown(self) -> None:
+        self._quit_close_scheduled = False
+        if (
+            self._quit_after_downloads
+            and self.download_mgr.active_count == 0
+            and self.download_mgr.running_worker_count == 0
+        ):
+            self.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self._force_quit and self.download_mgr.active_count > 0 and self.tray_icon is not None:
+        keep_in_tray = self.db.get_setting("close_to_tray", "1") == "1"
+        if not self._force_quit and keep_in_tray and self.tray_icon is not None:
             event.ignore()
             self.hide()
-            self.tray_icon.showMessage(
-                "TuneSync",
-                f"{self.download_mgr.active_count} Downloads aktiv.",
+            active = self.download_mgr.active_count
+            if active:
+                self.tray_icon.showMessage(
+                    "TuneSync",
+                    tr("app.downloads_active_tray").format(count=active),
+                )
+            return
+
+        active_downloads = max(
+            self.download_mgr.active_count, self.download_mgr.running_worker_count
+        )
+        if active_downloads and not self._quit_after_downloads:
+            if self._force_quit and not self.isVisible():
+                self.show()
+            answer = QMessageBox.question(
+                self,
+                tr("app.quit_title"),
+                tr("app.quit_active_downloads").format(count=active_downloads),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
             )
+            if answer != QMessageBox.StandardButton.Yes:
+                if self._force_quit:
+                    self._force_quit = False
+                    if self.tray_icon is not None:
+                        self.tray_icon.show()
+                event.ignore()
+                return
+
+            self._force_quit = True
+            self._quit_after_downloads = True
+            self.status_lbl.setText(tr("status.stopping_downloads"))
+            self.download_mgr.cancel_all()
+            event.ignore()
+            self._maybe_finish_quit_after_downloads()
+            return
+
+        running_workers = self._running_background_workers()
+        if running_workers:
+            event.ignore()
+            self.status_lbl.setText(tr("status.wait_background"))
+            self._close_when_workers_finish()
             return
         self.mini_player.hide()
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
         super().closeEvent(event)
 
     # ---------------- Hintergrund-Downloads ----------------
     def _connect_download_signals(self) -> None:
         self.download_mgr.queue_changed.connect(self._update_download_indicators)
+        self.download_mgr.queue_changed.connect(self._maybe_finish_quit_after_downloads)
         self.download_mgr.job_progress.connect(self._on_bg_download_progress)
         self.download_mgr.job_finished.connect(self._on_bg_download_finished)
         self.download_mgr.job_failed.connect(self._on_bg_download_failed)
@@ -1649,13 +2124,20 @@ class TuneSyncMainWindow(QMainWindow):
             self.bg_dl_bar.setValue(self.download_mgr.overall_progress_percent())
 
     def _on_bg_download_progress(self, _eid: int, _done: int, _tot: int) -> None:
+        # Byte-Updates sind häufig; begrenze GUI-Arbeit auf höchstens etwa acht Updates/Sekunde.
+        if not self._download_progress_timer.isActive():
+            self._download_progress_timer.start()
+
+    def _refresh_download_progress_ui(self) -> None:
+        if self.download_mgr.active_count <= 0:
+            self._update_download_indicators()
+            return
         self.bg_dl_bar.setVisible(True)
         self.bg_dl_bar.setValue(self.download_mgr.overall_progress_percent())
-        if self.stack.currentWidget() == self.podcast_page and self._podcast_display_style == "list":
-            self.reload_podcast_view()
 
     def _on_bg_download_finished(self, _eid: int, title: str, _path: str) -> None:
         self.status_lbl.setText(title)
+        self._download_progress_timer.stop()
         self._update_download_indicators()
         self.reload_sidebar()
         if self.stack.currentWidget() == self.podcast_page:
@@ -1663,6 +2145,7 @@ class TuneSyncMainWindow(QMainWindow):
 
     def _on_bg_download_failed(self, _eid: int, title: str, err: str) -> None:
         self.status_lbl.setText(f"{title}: {err}")
+        self._download_progress_timer.stop()
         self._update_download_indicators()
         if self.stack.currentWidget() == self.podcast_page:
             self.reload_podcast_view()
@@ -1676,6 +2159,10 @@ class TuneSyncMainWindow(QMainWindow):
 
     # ---------------- Interaktionen & Kontextmenüs ----------------
     def _on_search_changed(self, _txt: str) -> None:
+        # Verhindert eine vollständige Tabellen-/Cover-Neuerstellung bei jedem einzelnen Tastendruck.
+        self._search_debounce_timer.start()
+
+    def _apply_search(self) -> None:
         if self.stack.currentWidget() == self.podcast_page:
             self.reload_podcast_view()
         elif self.stack.currentWidget() == self.music_page:
@@ -1693,46 +2180,258 @@ class TuneSyncMainWindow(QMainWindow):
         self.lcd_cover_lbl.setPixmap(make_cover_pixmap(title, subtitle, artwork_path, size=38, radius=6))
         self.mini_player.update_now_playing(title, subtitle, artwork_path)
 
-    def _on_track_double_clicked(self, row: int, _col: int) -> None:
-        if 0 <= row < len(self._displayed_tracks):
-            t = self._displayed_tracks[row]
+    def _next_queue_token(self) -> int:
+        self._queue_token_counter += 1
+        return self._queue_token_counter
+
+    def _track_queue_entry(self, track: dict[str, Any]) -> dict[str, Any]:
+        title = str(track.get("title") or "")
+        subtitle = " · ".join(
+            value for value in (track.get("artist") or "", track.get("album") or "") if value
+        )
+        return {
+            "queue_token": self._next_queue_token(),
+            "kind": "track",
+            "id": int(track["id"]),
+            "title": title,
+            "subtitle": subtitle,
+            "kind_label": tr("sidebar.music"),
+            "file_path": str(track["file_path"]),
+            "duration_sec": float(track.get("duration_sec") or 0),
+            "artwork_path": str(track.get("artwork_path") or ""),
+            "track_data": dict(track),
+        }
+
+    def _episode_queue_entry(self, episode: dict[str, Any]) -> dict[str, Any]:
+        artwork = str(episode.get("podcast_artwork") or "")
+        if not artwork and episode.get("podcast_id"):
+            podcast = self.db.get_podcast(int(episode["podcast_id"]))
+            artwork = (podcast or {}).get("artwork_local") or ""
+        source = (
+            episode.get("local_path")
+            if episode.get("downloaded") and episode.get("local_path") and Path(episode["local_path"]).exists()
+            else episode.get("audio_url")
+        )
+        return {
+            "queue_token": self._next_queue_token(),
+            "kind": "episode",
+            "id": int(episode["id"]),
+            "title": str(episode.get("title") or ""),
+            "subtitle": str(episode.get("podcast_title") or ""),
+            "kind_label": tr("sidebar.podcasts"),
+            "file_path": str(source or ""),
+            "duration_sec": float(episode.get("duration_sec") or 0),
+            "start_pos_sec": float(episode.get("playback_position_sec") or 0),
+            "artwork_path": artwork,
+            "episode_data": dict(episode),
+        }
+
+    def _start_queue_item(self, index: int, resume_position: bool = True) -> None:
+        if not (0 <= index < len(self._play_queue)):
+            return
+        self._queue_index = index
+        entry = self._play_queue[index]
+        if entry["kind"] == "track":
+            track = entry["track_data"]
             self._playing_episode_id = None
-            sub = " · ".join(p for p in (t.get("artist") or "", t.get("album") or "") if p)
-            self._set_now_playing_ui(t["title"], sub, t.get("artwork_path") or "")
-            self.player.play_source(t["file_path"], float(t.get("duration_sec") or 0))
-            self.db.increment_play_count(int(t["id"]))
+            self._playing_track_id = int(entry["id"])
+            self._set_now_playing_ui(entry["title"], entry["subtitle"], entry.get("artwork_path") or "")
+            self.player.play_source(entry["file_path"], float(entry.get("duration_sec") or 0))
+            self.db.increment_play_count(int(entry["id"]))
             self._populate_tracks_table()
+        else:
+            episode = self.db.get_episode(int(entry["id"])) or entry.get("episode_data", {})
+            source = (
+                episode.get("local_path")
+                if episode.get("downloaded") and episode.get("local_path") and Path(episode["local_path"]).exists()
+                else episode.get("audio_url") or entry.get("file_path")
+            )
+            self._playing_episode_id = int(entry["id"])
+            self._playing_track_id = None
+            self._set_now_playing_ui(entry["title"], entry["subtitle"], entry.get("artwork_path") or "")
+            start_pos = float(episode.get("playback_position_sec") or 0) if resume_position else 0.0
+            self.player.play_source(source, float(episode.get("duration_sec") or entry.get("duration_sec") or 0), start_pos)
+        self._update_playback_controls()
+        self._refresh_up_next_dialog()
+
+    def _set_shuffle_enabled(self, enabled: Optional[bool] = None) -> None:
+        self._shuffle_enabled = (not self._shuffle_enabled) if enabled is None else bool(enabled)
+        if hasattr(self, "shuffle_btn"):
+            self.shuffle_btn.blockSignals(True)
+            self.shuffle_btn.setChecked(self._shuffle_enabled)
+            self.shuffle_btn.setIcon(
+                make_glyph_icon("shuffle", "#007aff" if self._shuffle_enabled else "#3a3a3c", 15)
+            )
+            self.shuffle_btn.blockSignals(False)
+            self.shuffle_btn.setToolTip(tr("playback.shuffle_on" if self._shuffle_enabled else "playback.shuffle"))
+        if hasattr(self, "act_shuffle"):
+            self.act_shuffle.blockSignals(True)
+            self.act_shuffle.setChecked(self._shuffle_enabled)
+            self.act_shuffle.setText(tr("playback.shuffle_on" if self._shuffle_enabled else "playback.shuffle"))
+            self.act_shuffle.blockSignals(False)
+        if self._shuffle_enabled and self._queue_index >= 0:
+            current = self._play_queue[self._queue_index]
+            future = self._play_queue[self._queue_index + 1 :]
+            random.shuffle(future)
+            self._play_queue = self._play_queue[: self._queue_index + 1] + future
+            self._refresh_up_next_dialog()
+
+    def _cycle_repeat_mode(self) -> None:
+        cycle = ("off", "all", "one")
+        self._repeat_mode = cycle[(cycle.index(self._repeat_mode) + 1) % len(cycle)]
+        icon_kind = "repeat_one" if self._repeat_mode == "one" else "repeat"
+        icon_color = "#007aff" if self._repeat_mode != "off" else "#3a3a3c"
+        self.repeat_btn.setIcon(make_glyph_icon(icon_kind, icon_color, 15))
+        tip_key = {"off": "playback.repeat_off", "all": "playback.repeat_all", "one": "playback.repeat_one"}[self._repeat_mode]
+        self.repeat_btn.setToolTip(tr(tip_key))
+        self.act_repeat.setText(tr(tip_key))
+        self._refresh_up_next_dialog()
+
+    def _update_playback_controls(self) -> None:
+        if hasattr(self, "shuffle_btn"):
+            self.shuffle_btn.setChecked(self._shuffle_enabled)
+        if hasattr(self, "act_shuffle"):
+            self.act_shuffle.setChecked(self._shuffle_enabled)
+        if hasattr(self, "repeat_btn"):
+            icon_kind = "repeat_one" if self._repeat_mode == "one" else "repeat"
+            self.repeat_btn.setIcon(
+                make_glyph_icon(icon_kind, "#007aff" if self._repeat_mode != "off" else "#3a3a3c", 15)
+            )
+        if hasattr(self, "act_repeat"):
+            tip_key = {"off": "playback.repeat_off", "all": "playback.repeat_all", "one": "playback.repeat_one"}[self._repeat_mode]
+            self.act_repeat.setText(tr(tip_key))
+            self.repeat_btn.setToolTip(tr(tip_key))
+
+    def _queue_current_entry(self) -> Optional[dict[str, Any]]:
+        if 0 <= self._queue_index < len(self._play_queue):
+            return self._play_queue[self._queue_index]
+        return None
+
+    def _queue_upcoming_entries(self) -> list[dict[str, Any]]:
+        if self._queue_index < 0:
+            return list(self._play_queue)
+        upcoming = list(self._play_queue[self._queue_index + 1 :])
+        if self._repeat_mode == "all":
+            upcoming.extend(self._play_queue[: self._queue_index])
+        return upcoming
+
+    def _refresh_up_next_dialog(self) -> None:
+        if self._up_next_dlg is not None:
+            self._up_next_dlg.update_items(self._queue_current_entry(), self._queue_upcoming_entries())
+
+    def open_up_next(self) -> None:
+        if self._up_next_dlg is None:
+            self._up_next_dlg = UpNextDialog(self)
+            self._up_next_dlg.order_changed.connect(self._on_up_next_order_changed)
+            self._up_next_dlg.play_requested.connect(self._play_queued_token)
+            self._up_next_dlg.clear_requested.connect(self._clear_up_next)
+        self._refresh_up_next_dialog()
+        self._up_next_dlg.show()
+        self._up_next_dlg.raise_()
+        self._up_next_dlg.activateWindow()
+
+    def _on_up_next_order_changed(self, tokens: list[int]) -> None:
+        by_token = {int(entry["queue_token"]): entry for entry in self._queue_upcoming_entries()}
+        reordered = [by_token[int(token)] for token in tokens if int(token) in by_token]
+        current = self._queue_current_entry()
+        if current is not None:
+            self._play_queue = [current, *reordered]
+            self._queue_index = 0
+        else:
+            self._play_queue = reordered
+            self._queue_index = -1
+        self._refresh_up_next_dialog()
+
+    def _play_queued_token(self, token: int) -> None:
+        index = next(
+            (idx for idx, entry in enumerate(self._play_queue) if int(entry["queue_token"]) == int(token)),
+            -1,
+        )
+        if index >= 0:
+            self._start_queue_item(index)
+
+    def _clear_up_next(self) -> None:
+        current = self._queue_current_entry()
+        self._play_queue = [current] if current else []
+        self._queue_index = 0 if current else -1
+        self._refresh_up_next_dialog()
+
+    def _add_to_queue(self, entry: dict[str, Any], play_next: bool) -> None:
+        current_index = self._queue_index
+        if current_index >= 0 and current_index < len(self._play_queue):
+            insert_at = current_index + 1 if play_next else len(self._play_queue)
+        else:
+            insert_at = 0 if play_next else len(self._play_queue)
+            if current_index < 0 and play_next:
+                self._queue_index = -1
+        self._play_queue.insert(insert_at, entry)
+        self._refresh_up_next_dialog()
+
+    def _add_track_to_up_next(self, track: dict[str, Any], play_next: bool = False) -> None:
+        self._add_to_queue(self._track_queue_entry(track), play_next)
+
+    def _add_episode_to_up_next(self, episode: dict[str, Any], play_next: bool = False) -> None:
+        self._add_to_queue(self._episode_queue_entry(episode), play_next)
+
+    def _on_track_double_clicked(self, row: int, _col: int) -> None:
+        track = self._track_by_table_row(row)
+        if track is None:
+            return
+        ordered_tracks = self._track_table_order()
+        entries = [self._track_queue_entry(item) for item in ordered_tracks]
+        selected_id = int(track["id"])
+        current_index = next(
+            (idx for idx, entry in enumerate(entries) if int(entry["id"]) == selected_id),
+            0,
+        )
+        if self._shuffle_enabled:
+            current = entries.pop(current_index)
+            random.shuffle(entries)
+            entries.insert(0, current)
+            current_index = 0
+        self._play_queue = entries
+        self._queue_index = current_index
+        self._start_queue_item(current_index)
 
     def _tracks_context_menu(self, pos) -> None:
         row = self.tracks_table.rowAt(pos.y())
-        if row < 0 or row >= len(self._displayed_tracks):
+        track = self._track_by_table_row(row)
+        if track is None:
             return
-        track = self._displayed_tracks[row]
+        self.tracks_table.selectRow(row)
         menu = QMenu(self)
 
         play_act = menu.addAction(tr("ctx.play"))
         play_act.triggered.connect(lambda: self._on_track_double_clicked(row, 0))
+        play_next_act = menu.addAction(tr("ctx.play_next"))
+        play_next_act.triggered.connect(lambda: self._add_track_to_up_next(track, play_next=True))
+        queue_act = menu.addAction(tr("ctx.add_to_up_next"))
+        queue_act.triggered.connect(lambda: self._add_track_to_up_next(track, play_next=False))
 
         info_act = menu.addAction(tr("ctx.info"))
         info_act.triggered.connect(lambda: self._open_track_info(int(track["id"])))
 
         pl_menu = menu.addMenu(tr("ctx.add_to_playlist"))
-        for pl in self.db.list_playlists():
-            if pl.get("is_smart"):
+        for playlist in self.db.list_playlists():
+            if playlist.get("is_smart"):
                 continue
-            pid = int(pl["id"])
-            act = pl_menu.addAction(pl["name"])
-            act.triggered.connect(lambda _chk=False, p_id=pid, t_id=int(track["id"]): self._add_to_playlist(p_id, t_id))
+            playlist_id = int(playlist["id"])
+            action = pl_menu.addAction(playlist["name"])
+            action.triggered.connect(
+                lambda _chk=False, p_id=playlist_id, t_id=int(track["id"]): self._add_to_playlist(p_id, t_id)
+            )
 
         rate_menu = menu.addMenu(tr("ctx.rating"))
         for stars in range(0, 6):
-            lbl = f"{stars} / 5" if stars else "—"
-            act = rate_menu.addAction(lbl)
-            act.triggered.connect(lambda _chk=False, s=stars, t_id=int(track["id"]): self._rate_track(t_id, s))
+            label = f"{stars} / 5" if stars else "—"
+            action = rate_menu.addAction(label)
+            action.triggered.connect(
+                lambda _chk=False, rating=stars, t_id=int(track["id"]): self._rate_track(t_id, rating)
+            )
 
         menu.addSeparator()
-        del_act = menu.addAction(tr("ctx.delete"))
-        del_act.triggered.connect(lambda: self._remove_track(int(track["id"])))
+        delete_action = menu.addAction(tr("ctx.delete"))
+        delete_action.triggered.connect(lambda: self._remove_track(int(track["id"])))
         menu.exec(self.tracks_table.viewport().mapToGlobal(pos))
 
     def _add_to_playlist(self, playlist_id: int, track_id: int) -> None:
@@ -1761,42 +2460,56 @@ class TuneSyncMainWindow(QMainWindow):
         self.show_podcast_view(None)
 
     def _on_episode_selected(self) -> None:
-        row = self.episodes_table.currentRow()
-        if 0 <= row < len(self._displayed_episodes):
-            ep = self._displayed_episodes[row]
-            self.ep_detail_title.setText(ep["title"])
-            self.shownotes_browser.setPlainText(ep.get("description") or ep.get("subtitle") or "")
+        episode = self._episode_by_table_row(self.episodes_table.currentRow())
+        if episode is not None:
+            self.ep_detail_title.setText(episode["title"])
+            self.shownotes_browser.setPlainText(episode.get("description") or episode.get("subtitle") or "")
 
     def _on_episode_double_clicked(self, row: int, _col: int) -> None:
-        if 0 <= row < len(self._displayed_episodes):
-            ep = self._displayed_episodes[row]
-            src = ep["local_path"] if (ep.get("downloaded") and ep.get("local_path") and Path(ep["local_path"]).exists()) else ep["audio_url"]
-            self._playing_episode_id = int(ep["id"])
-            pod = self.db.get_podcast(int(ep["podcast_id"])) if ep.get("podcast_id") else None
-            art = (pod.get("artwork_local") or "") if pod else ""
-            self._set_now_playing_ui(ep["title"], ep.get("podcast_title") or "", art)
-            self.player.play_source(src, float(ep.get("duration_sec") or 0), float(ep.get("playback_position_sec") or 0))
+        episode = self._episode_by_table_row(row)
+        if episode is None:
+            return
+        ordered = self._episode_table_order()
+        entries = [self._episode_queue_entry(item) for item in ordered]
+        selected_id = int(episode["id"])
+        current_index = next(
+            (idx for idx, entry in enumerate(entries) if int(entry["id"]) == selected_id),
+            0,
+        )
+        if self._shuffle_enabled:
+            current = entries.pop(current_index)
+            random.shuffle(entries)
+            entries.insert(0, current)
+            current_index = 0
+        self._play_queue = entries
+        self._queue_index = current_index
+        self._start_queue_item(current_index)
 
     def _episodes_context_menu(self, pos) -> None:
         row = self.episodes_table.rowAt(pos.y())
-        if row < 0 or row >= len(self._displayed_episodes):
+        episode = self._episode_by_table_row(row)
+        if episode is None:
             return
         self.episodes_table.selectRow(row)
-        ep = self._displayed_episodes[row]
         menu = QMenu(self)
-        menu.addAction("Abspielen", lambda: self._on_episode_double_clicked(row, 0))
-        menu.addAction("Laden", self._download_selected_episode)
-        menu.addAction("Gespielt / Ungespielt", self._toggle_selected_episode_played)
-        if ep.get("downloaded"):
+        menu.addAction(tr("ctx.play"), lambda: self._on_episode_double_clicked(row, 0))
+        menu.addAction(
+            tr("ctx.play_next"), lambda: self._add_episode_to_up_next(episode, play_next=True)
+        )
+        menu.addAction(
+            tr("ctx.add_to_up_next"), lambda: self._add_episode_to_up_next(episode, play_next=False)
+        )
+        menu.addAction(tr("tip.download_ep"), self._download_selected_episode)
+        menu.addAction(tr("tip.toggle_played"), self._toggle_selected_episode_played)
+        if episode.get("downloaded"):
             menu.addSeparator()
-            menu.addAction("Download löschen", lambda: self._remove_episode_download(int(ep["id"])))
+            menu.addAction(tr("pod.remove_download"), lambda: self._remove_episode_download(int(episode["id"])))
         menu.exec(self.episodes_table.viewport().mapToGlobal(pos))
 
     def _download_selected_episode(self) -> None:
-        row = self.episodes_table.currentRow()
-        if row < 0 or row >= len(self._displayed_episodes):
+        ep = self._episode_by_table_row(self.episodes_table.currentRow())
+        if ep is None:
             return
-        ep = self._displayed_episodes[row]
         if self.download_mgr.enqueue(int(ep["id"])):
             self.reload_podcast_view()
 
@@ -1805,10 +2518,9 @@ class TuneSyncMainWindow(QMainWindow):
         self.reload_podcast_view()
 
     def _toggle_selected_episode_played(self) -> None:
-        row = self.episodes_table.currentRow()
-        if row < 0 or row >= len(self._displayed_episodes):
+        ep = self._episode_by_table_row(self.episodes_table.currentRow())
+        if ep is None:
             return
-        ep = self._displayed_episodes[row]
         new_played = not bool(ep.get("played"))
         self.db.mark_episode_played(int(ep["id"]), new_played, 0.0)
         if ep.get("podcast_id"):
@@ -1867,6 +2579,43 @@ class TuneSyncMainWindow(QMainWindow):
             self.reload_podcast_view()
 
     # ---------------- Datei- & Playlist-Dialoge ----------------
+    def _start_library_import(self, paths: list[str], is_directory: bool = False) -> None:
+        if not paths:
+            return
+        if self._library_import_worker is not None and self._library_import_worker.isRunning():
+            self.status_lbl.setText(tr("status.import_busy"))
+            return
+        worker = LibraryImportWorker(self.library_mgr, paths, is_directory, self)
+        self._library_import_worker = worker
+        worker.progress.connect(
+            lambda cur, total, name: self.status_lbl.setText(f"{cur}/{total} · {name}")
+        )
+        worker.completed.connect(self._on_library_import_completed)
+        worker.failed.connect(self._on_library_import_failed)
+        worker.finished.connect(lambda w=worker: self._release_library_import_worker(w))
+        self.status_lbl.setText(f"0/{1 if is_directory else len(paths)}")
+        worker.start()
+
+    def _release_library_import_worker(self, worker: LibraryImportWorker) -> None:
+        if self._library_import_worker is worker:
+            self._library_import_worker = None
+        worker.deleteLater()
+
+    def _on_library_import_completed(self, imported: int) -> None:
+        self.status_lbl.setText(tr("status.imported").format(count=imported))
+        self.reload_sidebar()
+        self.device_page.refresh_capacity_bar()
+        if self.stack.currentWidget() == self.music_page:
+            self._populate_music_views()
+
+    def _on_library_import_failed(self, error: str) -> None:
+        self.status_lbl.setText(f"{tr('status.import_failed')}: {error}")
+        self.reload_sidebar()
+        self.device_page.refresh_capacity_bar()
+        if self.stack.currentWidget() == self.music_page:
+            self._populate_music_views()
+        QMessageBox.warning(self, tr("status.import_failed"), error)
+
     def _import_files_dialog(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
@@ -1874,23 +2623,12 @@ class TuneSyncMainWindow(QMainWindow):
             str(Path.home()),
             "Media (*.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wav *.m4b *.mp4 *.m4v *.mov *.mkv *.avi *.webm)",
         )
-        count = 0
-        for f in files:
-            if self.library_mgr.import_file(f) is not None:
-                count += 1
-        if count:
-            self._populate_music_views()
+        self._start_library_import(files)
 
     def _import_folder_dialog(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Ordner", str(Path.home()))
-        if not folder:
-            return
-        self.library_mgr.scan_directory(
-            folder,
-            progress_cb=lambda c, t, fn: self.status_lbl.setText(f"{c}/{t} · {fn}"),
-        )
-        self.status_lbl.setText("")
-        self._populate_music_views()
+        folder = QFileDialog.getExistingDirectory(self, tr("menu.add_folder"), str(Path.home()))
+        if folder:
+            self._start_library_import([folder], is_directory=True)
 
     def _create_playlist_dialog(self) -> None:
         name, ok = QInputDialog.getText(self, "Neue Liste", "Name:")
@@ -1906,11 +2644,11 @@ class TuneSyncMainWindow(QMainWindow):
             self.show_playlist_view(dlg.created_or_updated_id)
 
     def open_selected_track_info(self) -> None:
-        row = self.tracks_table.currentRow()
-        if 0 <= row < len(self._displayed_tracks):
-            self._open_track_info(int(self._displayed_tracks[row]["id"]))
-        elif self._displayed_tracks:
-            self._open_track_info(int(self._displayed_tracks[0]["id"]))
+        track = self._track_by_table_row(self.tracks_table.currentRow())
+        if track is None and self._displayed_tracks:
+            track = self._displayed_tracks[0]
+        if track is not None:
+            self._open_track_info(int(track["id"]))
 
     def _open_track_info(self, track_id: int) -> None:
         dlg = TrackInfoDialog(self.db, self.library_mgr, track_id, parent=self)
@@ -1925,7 +2663,26 @@ class TuneSyncMainWindow(QMainWindow):
     def open_settings_dialog(self) -> None:
         dlg = SettingsDialog(self.db, parent=self)
         dlg.language_changed.connect(self.retranslate_ui)
-        dlg.exec()
+        if dlg.exec():
+            try:
+                self.download_mgr.max_concurrent = max(1, min(8, int(self.db.get_setting("download_max_concurrent", "2") or "2")))
+            except ValueError:
+                self.download_mgr.max_concurrent = 2
+            self.download_mgr._pump()
+            try:
+                interval = max(5, min(1440, int(self.db.get_setting("podcast_check_interval_min", "30") or "30")))
+            except ValueError:
+                interval = 30
+            if hasattr(self, "_podcast_timer"):
+                self._podcast_timer.setInterval(interval * 60 * 1000)
+            try:
+                volume = max(0, min(100, int(self.db.get_setting("playback_volume", "75") or "75")))
+            except ValueError:
+                volume = 75
+            self.vol_slider.setValue(volume)
+            self.player.set_volume(volume)
+            self.skip_back_btn.setToolTip(tr("tip.skip_back").format(seconds=self._skip_back_seconds()))
+            self.skip_fwd_btn.setToolTip(tr("tip.skip_fwd").format(seconds=self._skip_forward_seconds()))
 
     def retranslate_ui(self, _lang: Optional[str] = None) -> None:
         """Aktualisiert sämtliche Menüs, Seitenleisten, Tabellenköpfe, Tooltips und Unterpanels live auf DE oder EN."""
@@ -1933,10 +2690,14 @@ class TuneSyncMainWindow(QMainWindow):
         self.prev_btn.setToolTip(tr("tip.prev"))
         self.play_btn.setToolTip(tr("tip.play_pause"))
         self.next_btn.setToolTip(tr("tip.next"))
-        self.skip_back_btn.setToolTip(tr("tip.skip_back"))
-        self.skip_fwd_btn.setToolTip(tr("tip.skip_fwd"))
+        self.skip_back_btn.setToolTip(tr("tip.skip_back").format(seconds=self._skip_back_seconds()))
+        self.skip_fwd_btn.setToolTip(tr("tip.skip_fwd").format(seconds=self._skip_forward_seconds()))
         self.speed_btn.setToolTip(tr("tip.speed"))
         self.vol_slider.setToolTip(tr("tip.volume"))
+        self.shuffle_btn.setAccessibleName(tr("playback.shuffle"))
+        self.repeat_btn.setAccessibleName(tr("playback.repeat"))
+        self.up_next_btn.setToolTip(tr("queue.title"))
+        self.up_next_btn.setAccessibleName(tr("queue.title"))
         self.eq_btn.setToolTip(tr("tip.equalizer"))
         self.mini_btn.setToolTip(tr("tip.miniplayer"))
         self.dl_activity_btn.setToolTip(tr("tip.downloads"))
@@ -1955,14 +2716,42 @@ class TuneSyncMainWindow(QMainWindow):
         self.clear_pod_show_btn.setToolTip(tr("tip.back_albums"))
         self.btn_dl_ep.setToolTip(tr("tip.download_ep"))
         self.btn_toggle_played.setToolTip(tr("tip.toggle_played"))
+        self.btn_col_browser.setAccessibleName(tr("view.column_browser"))
+        self.btn_music_list.setAccessibleName(tr("view.list"))
+        self.btn_music_grid.setAccessibleName(tr("view.albums"))
+        self.only_unplayed_chk.setAccessibleName(tr("pod.filter_unplayed_label"))
+        self.btn_pod_shows.setAccessibleName(tr("pod.view_shows"))
+        self.btn_pod_list.setAccessibleName(tr("pod.view_episodes"))
+        self.btn_pod_grid.setAccessibleName(tr("pod.view_grid"))
+        self.pod_auto_dl_chk.setText(tr("pod.auto_download"))
+        self.pod_delete_played_chk.setText(tr("pod.delete_played"))
+        keep_rule = self.pod_keep_combo.currentData() or "unplayed"
+        self.pod_keep_combo.clear()
+        for label_key, data in (
+            ("pod.keep_unplayed", "unplayed"),
+            ("pod.keep_3", "last_3"),
+            ("pod.keep_5", "last_5"),
+            ("pod.keep_10", "last_10"),
+            ("pod.keep_all", "all"),
+        ):
+            self.pod_keep_combo.addItem(tr(label_key), data)
+        keep_idx = self.pod_keep_combo.findData(keep_rule)
+        if keep_idx >= 0:
+            self.pod_keep_combo.setCurrentIndex(keep_idx)
 
         self.episodes_table.setHorizontalHeaderLabels(
             ["", tr("col.episode"), tr("col.podcast"), tr("col.date"), tr("col.time"), ""]
         )
         self._update_media_table_headers()
+        self._update_playback_controls()
         self.device_page.retranslate_ui()
         if self.device_page._device is not None:
             self.device_page.load_device(self.device_page._device)
+        if self._downloads_dlg is not None:
+            self._downloads_dlg.retranslate_ui()
+        if self._up_next_dlg is not None:
+            self._up_next_dlg.setWindowTitle(tr("queue.title"))
+            self._refresh_up_next_dialog()
 
         self.reload_sidebar()
         if self._current_view_mode == "podcasts":
@@ -1996,6 +2785,24 @@ class TuneSyncMainWindow(QMainWindow):
             self._populate_music_views()
         else:
             QMessageBox.warning(self, "CD-Import", msg)
+
+    def _skip_back_seconds(self) -> int:
+        try:
+            return max(1, min(180, int(self.db.get_setting("skip_back_seconds", "15") or "15")))
+        except ValueError:
+            return 15
+
+    def _skip_forward_seconds(self) -> int:
+        try:
+            return max(1, min(300, int(self.db.get_setting("skip_forward_seconds", "30") or "30")))
+        except ValueError:
+            return 30
+
+    def _skip_backward(self) -> None:
+        self.player.skip_relative(-float(self._skip_back_seconds()))
+
+    def _skip_forward(self) -> None:
+        self.player.skip_relative(float(self._skip_forward_seconds()))
 
     def _on_cycle_speed(self) -> None:
         new_rate = self.player.cycle_playback_rate()
@@ -2040,29 +2847,66 @@ class TuneSyncMainWindow(QMainWindow):
             self.player.seek((slider_val / 1000.0) * self._cur_duration)
 
     def _on_track_finished(self) -> None:
+        if self._repeat_mode == "one" and self._queue_current_entry() is not None:
+            self._start_queue_item(self._queue_index, resume_position=False)
+            return
+
         if self._playing_episode_id is not None:
-            ep = self.db.get_episode(self._playing_episode_id)
-            self.db.mark_episode_played(self._playing_episode_id, True, 0.0)
-            if ep and ep.get("podcast_id"):
-                self.podcast_engine.apply_retention_policy(int(ep["podcast_id"]))
+            episode_id = self._playing_episode_id
+            episode = self.db.get_episode(episode_id)
+            self.db.mark_episode_played(episode_id, True, 0.0)
+            if episode and episode.get("podcast_id"):
+                self.podcast_engine.apply_retention_policy(int(episode["podcast_id"]))
             self._playing_episode_id = None
             self.reload_sidebar()
             if self.stack.currentWidget() == self.podcast_page:
                 self.reload_podcast_view()
+
+        self._play_next()
+
+    def _prepare_default_queue(self) -> bool:
+        if self._play_queue:
+            return True
+        if self.stack.currentWidget() == self.podcast_page:
+            entries = [self._episode_queue_entry(ep) for ep in self._episode_table_order()]
         else:
-            self._play_next()
+            entries = [self._track_queue_entry(track) for track in self._track_table_order()]
+        if not entries:
+            return False
+        if self._shuffle_enabled:
+            random.shuffle(entries)
+        self._play_queue = entries
+        self._queue_index = -1
+        return True
 
     def _play_next(self) -> None:
-        if self._displayed_tracks:
-            nxt = (self.tracks_table.currentRow() + 1) % len(self._displayed_tracks)
-            self.tracks_table.selectRow(nxt)
-            self._on_track_double_clicked(nxt, 0)
+        if not self._prepare_default_queue():
+            return
+        if self._queue_index < 0:
+            next_index = 0
+        elif self._queue_index + 1 < len(self._play_queue):
+            next_index = self._queue_index + 1
+        elif self._repeat_mode in ("all", "one"):
+            next_index = 0
+        else:
+            return
+        self._start_queue_item(next_index)
 
     def _play_prev(self) -> None:
-        if self._displayed_tracks:
-            prv = (self.tracks_table.currentRow() - 1) % len(self._displayed_tracks)
-            self.tracks_table.selectRow(prv)
-            self._on_track_double_clicked(prv, 0)
+        if self.player.current_position > 3.0:
+            self.player.seek(0.0)
+            return
+        if not self._prepare_default_queue():
+            return
+        if self._queue_index > 0:
+            previous_index = self._queue_index - 1
+        elif self._repeat_mode == "all" and self._play_queue:
+            previous_index = len(self._play_queue) - 1
+        elif self._queue_index >= 0:
+            previous_index = self._queue_index
+        else:
+            previous_index = 0
+        self._start_queue_item(previous_index)
 
     # ---------------- Hintergrund-Scheduler ----------------
     def _setup_background_timers(self) -> None:
@@ -2071,7 +2915,10 @@ class TuneSyncMainWindow(QMainWindow):
         self._usb_timer.timeout.connect(lambda: self._poll_connected_devices(initial=False))
         self._usb_timer.start()
 
-        interval_min = max(5, int(self.db.get_setting("podcast_check_interval_min", "30") or "30"))
+        try:
+            interval_min = max(5, min(1440, int(self.db.get_setting("podcast_check_interval_min", "30") or "30")))
+        except (TypeError, ValueError):
+            interval_min = 30
         self._podcast_timer = QTimer(self)
         self._podcast_timer.setInterval(interval_min * 60 * 1000)
         self._podcast_timer.timeout.connect(lambda: self.trigger_podcast_refresh(None))
@@ -2082,17 +2929,47 @@ class TuneSyncMainWindow(QMainWindow):
         self._poll_connected_devices(initial=False)
 
     def _poll_connected_devices(self, initial: bool = False) -> None:
-        detected = self.sync_mgr.detect_devices(include_demo_if_empty=self.enable_demo_device)
+        if self._device_scan_worker is not None and self._device_scan_worker.isRunning():
+            return
+        worker = DeviceScanWorker(self.sync_mgr, self.enable_demo_device, self)
+        self._device_scan_worker = worker
+        worker.devices_detected.connect(lambda devices, init=initial: self._on_devices_detected(devices, init))
+        worker.failed.connect(
+            lambda error: self.status_lbl.setText(f"{tr('status.device_scan_failed')}: {error}")
+        )
+        worker.finished.connect(lambda w=worker: self._release_device_scan_worker(w))
+        worker.start()
+
+    def _release_device_scan_worker(self, worker: DeviceScanWorker) -> None:
+        if self._device_scan_worker is worker:
+            self._device_scan_worker = None
+        worker.deleteLater()
+
+    def _on_devices_detected(self, detected: list[AppleDevice], initial: bool = False) -> None:
         new_map = {d.udid: d for d in detected}
         new_udids = set(new_map.keys())
 
         added = new_udids - self._known_connected_udids
         old_sig = {
-            u: (d.battery_percent, d.battery_charging, d.external_power_connected)
+            u: (
+                d.battery_percent,
+                d.battery_charging,
+                d.external_power_connected,
+                d.total_bytes,
+                d.free_bytes,
+                d.storage_available_known,
+            )
             for u, d in self._devices_by_udid.items()
         }
         new_sig = {
-            u: (d.battery_percent, d.battery_charging, d.external_power_connected)
+            u: (
+                d.battery_percent,
+                d.battery_charging,
+                d.external_power_connected,
+                d.total_bytes,
+                d.free_bytes,
+                d.storage_available_known,
+            )
             for u, d in new_map.items()
         }
 
@@ -2104,7 +2981,7 @@ class TuneSyncMainWindow(QMainWindow):
             if self.stack.currentWidget() == self.device_page and self.device_page._device:
                 cur_udid = self.device_page._device.udid
                 if cur_udid in new_map:
-                    self.device_page.load_device(new_map[cur_udid])
+                    self.device_page.update_device_status(new_map[cur_udid])
 
         if not initial:
             for udid in added:
@@ -2112,6 +2989,12 @@ class TuneSyncMainWindow(QMainWindow):
                 prof = self.db.get_or_create_device_profile(
                     dev.udid, dev.name, dev.device_class, dev.model_name, dev.product_version
                 )
-                if prof.get("auto_sync_on_connect", 1) and dev.paired:
+                global_auto_sync = self.db.get_setting("auto_sync_devices", "1") == "1"
+                if (
+                    global_auto_sync
+                    and prof.get("auto_sync_on_connect", 1)
+                    and dev.paired
+                    and dev.device_class in ("ios_modern", "ipod_classic")
+                ):
                     self.device_page.load_device(dev)
                     self.device_page.trigger_sync()

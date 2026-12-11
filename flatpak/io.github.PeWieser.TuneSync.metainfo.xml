@@ -109,6 +109,12 @@
   </recommends>
 
   <releases>
+    <release version="2.3.0" date="2026-12-11">
+      <description>
+        <p>Podcast stations with unplayed-episode filters, an Up Next queue, a five-column browser (genre, artist, album, album artist, year), download pause/resume with HTTP range continuation, background import and device search, and a fail-closed block for unverified legacy devices such as the first-generation iPod touch.</p>
+        <p xml:lang="de">Podcast-Stationen mit Filter fuer ungespielte Folgen, eine Up-Next-Warteschlange, ein fuenfstufiger Spaltenbrowser (Genre, Kuenstler, Album, Album-Kuenstler, Jahr), Pause und Fortsetzen von Downloads per HTTP-Range, Import und Geraetesuche im Hintergrund sowie eine vorsorgliche Sperre fuer nicht verifizierte Legacy-Geraete wie den iPod touch der ersten Generation.</p>
+      </description>
+    </release>
     <release version="2.2.0" date="2026-12-10">
       <description>
         <p>iTunes-style device summary screen with segmented capacity bar, multi-cover and multi-language metadata picker, rounded modern controls, and a WCAG 2.1 AA accessibility and geometry audit.</p>

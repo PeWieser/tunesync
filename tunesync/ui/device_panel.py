@@ -26,7 +26,6 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QRadioButton,
     QScrollArea,
     QTabWidget,
     QVBoxLayout,
@@ -70,7 +69,7 @@ class SegmentedCapacityBar(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._segments: list[tuple[str, float, str]] = []
-        self._total_gb: float = 256.0
+        self._total_gb: float = 1.0
         self.setFixedHeight(44)
 
     def set_breakdown(self, segments: list[tuple[str, float, str]], total_gb: float) -> None:
@@ -137,6 +136,20 @@ class DeviceSummaryPanel(QWidget):
     sync_completed = pyqtSignal(str)
     done_requested = pyqtSignal()
 
+    @staticmethod
+    def _new_state_badge(parent: QWidget) -> QLabel:
+        label = QLabel(parent)
+        label.setObjectName("ToggleState")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setMinimumWidth(42)
+        return label
+
+    def _set_state_badge(self, label: QLabel, enabled: bool) -> None:
+        label.setText(tr("state.on" if enabled else "state.off"))
+        label.setProperty("toggleState", "on" if enabled else "off")
+        label.style().unpolish(label)
+        label.style().polish(label)
+
     def __init__(self, db: Database, sync_mgr: AppleDeviceManager, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.db = db
@@ -144,6 +157,7 @@ class DeviceSummaryPanel(QWidget):
         self._device: Optional[AppleDevice] = None
         self._worker: Optional[DeviceSyncWorker] = None
         self._loading_device = False
+        self._device_warning_active = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -248,7 +262,6 @@ class DeviceSummaryPanel(QWidget):
         self.check_update_btn.clicked.connect(self._show_software_status)
 
         self.pair_btn = QPushButton(hero_card)
-        self.pair_btn.setObjectName("IconBtn")
         self.pair_btn.setIcon(make_glyph_icon("link", "#3a3a3c", 16))
         self.pair_btn.setIconSize(QSize(16, 16))
         self.pair_btn.clicked.connect(self._pair_device)
@@ -282,11 +295,13 @@ class DeviceSummaryPanel(QWidget):
         bk_left.setSpacing(5)
         self.auto_bak_lbl = QLabel(backups_card)
         self.auto_bak_lbl.setStyleSheet("color: #545458; font-size: 11px; font-weight: 600;")
-        self.rb_this_computer = QRadioButton(backups_card)
-        self.rb_this_computer.setChecked(True)
+        self.backup_destination_lbl = QLabel(backups_card)
+        self.backup_destination_lbl.setWordWrap(True)
         self.chk_encrypt_backup = QCheckBox(backups_card)
+        self.chk_encrypt_backup.setEnabled(False)
+        self.chk_encrypt_backup.setToolTip(tr("dev.backup_encrypt_unsupported"))
         bk_left.addWidget(self.auto_bak_lbl)
-        bk_left.addWidget(self.rb_this_computer)
+        bk_left.addWidget(self.backup_destination_lbl)
         bk_left.addWidget(self.chk_encrypt_backup)
         bk_left.addStretch()
         bk_cols.addLayout(bk_left, 1)
@@ -336,24 +351,33 @@ class DeviceSummaryPanel(QWidget):
         self.options_hdr_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #1d1d1f;")
         opt_lay.addWidget(self.options_hdr_lbl)
 
+        auto_sync_row = QHBoxLayout()
         self.auto_sync_chk = QCheckBox(opts_card)
         self.auto_sync_chk.setChecked(True)
-        opt_lay.addWidget(self.auto_sync_chk)
+        self.auto_sync_state_lbl = self._new_state_badge(opts_card)
+        auto_sync_row.addWidget(self.auto_sync_chk, 1)
+        auto_sync_row.addWidget(self.auto_sync_state_lbl)
+        opt_lay.addLayout(auto_sync_row)
 
+        two_way_row = QHBoxLayout()
         self.two_way_sync_chk = QCheckBox(opts_card)
         self.two_way_sync_chk.setChecked(True)
-        opt_lay.addWidget(self.two_way_sync_chk)
+        self.two_way_state_lbl = self._new_state_badge(opts_card)
+        two_way_row.addWidget(self.two_way_sync_chk, 1)
+        two_way_row.addWidget(self.two_way_state_lbl)
+        opt_lay.addLayout(two_way_row)
 
         conv_row = QHBoxLayout()
         conv_row.setSpacing(8)
         self.transcode_chk = QCheckBox(opts_card)
+        self.transcode_state_lbl = self._new_state_badge(opts_card)
         self.transcode_bitrate_combo = QComboBox(opts_card)
         for br in (128, 192, 256, 320):
             self.transcode_bitrate_combo.addItem(f"{br} kbps AAC/MP3", br)
         self.transcode_bitrate_combo.setCurrentIndex(1)
-        conv_row.addWidget(self.transcode_chk)
+        conv_row.addWidget(self.transcode_chk, 1)
+        conv_row.addWidget(self.transcode_state_lbl)
         conv_row.addWidget(self.transcode_bitrate_combo)
-        conv_row.addStretch()
         opt_lay.addLayout(conv_row)
 
         app_row = QHBoxLayout()
@@ -374,7 +398,7 @@ class DeviceSummaryPanel(QWidget):
         ov_layout.addWidget(opts_card)
         ov_layout.addStretch()
         ov_scroll.setWidget(ov_tab)
-        self.tabs.addTab(ov_scroll, make_glyph_icon("sliders", "#3a3a3c", 16), "")
+        self.tabs.addTab(ov_scroll, make_glyph_icon("sliders", "#3a3a3c", 16), tr("dev.tab_overview"))
 
         # ---------- Tab 1: Musik ----------
         mus_tab = QWidget()
@@ -384,14 +408,16 @@ class DeviceSummaryPanel(QWidget):
         top_mus = QHBoxLayout()
         self.sync_music_chk = QCheckBox()
         self.sync_music_chk.setChecked(True)
+        self.sync_music_state_lbl = self._new_state_badge(mus_tab)
         self.music_mode_combo = QComboBox()
-        top_mus.addWidget(self.sync_music_chk)
-        top_mus.addWidget(self.music_mode_combo, 1)
+        top_mus.addWidget(self.sync_music_chk, 1)
+        top_mus.addWidget(self.sync_music_state_lbl)
+        top_mus.addWidget(self.music_mode_combo)
         mus_layout.addLayout(top_mus)
         self.playlist_list = QListWidget()
         self.playlist_list.setAlternatingRowColors(True)
         mus_layout.addWidget(self.playlist_list, 1)
-        self.tabs.addTab(mus_tab, make_glyph_icon("music", "#3a3a3c", 16), "")
+        self.tabs.addTab(mus_tab, make_glyph_icon("music", "#3a3a3c", 16), tr("dev.tab_music"))
 
         # ---------- Tab 2: Filme & Videos ----------
         vid_tab = QWidget()
@@ -401,14 +427,17 @@ class DeviceSummaryPanel(QWidget):
         top_vid = QHBoxLayout()
         self.sync_videos_chk = QCheckBox()
         self.sync_videos_chk.setChecked(True)
+        self.sync_videos_state_lbl = self._new_state_badge(vid_tab)
         self.videos_mode_combo = QComboBox()
-        top_vid.addWidget(self.sync_videos_chk)
-        top_vid.addWidget(self.videos_mode_combo, 1)
+        top_vid.addWidget(self.sync_videos_chk, 1)
+        top_vid.addWidget(self.sync_videos_state_lbl)
+        top_vid.addWidget(self.videos_mode_combo)
         vid_layout.addLayout(top_vid)
         self.videos_list = QListWidget()
         self.videos_list.setAlternatingRowColors(True)
+        self.videos_list.itemChanged.connect(self._on_track_checkbox_changed)
         vid_layout.addWidget(self.videos_list, 1)
-        self.tabs.addTab(vid_tab, make_glyph_icon("video", "#3a3a3c", 16), "")
+        self.tabs.addTab(vid_tab, make_glyph_icon("video", "#3a3a3c", 16), tr("dev.tab_movies"))
 
         # ---------- Tab 3: Hörbücher ----------
         ab_tab = QWidget()
@@ -418,14 +447,17 @@ class DeviceSummaryPanel(QWidget):
         top_ab = QHBoxLayout()
         self.sync_audiobooks_chk = QCheckBox()
         self.sync_audiobooks_chk.setChecked(True)
+        self.sync_audiobooks_state_lbl = self._new_state_badge(ab_tab)
         self.audiobooks_mode_combo = QComboBox()
-        top_ab.addWidget(self.sync_audiobooks_chk)
-        top_ab.addWidget(self.audiobooks_mode_combo, 1)
+        top_ab.addWidget(self.sync_audiobooks_chk, 1)
+        top_ab.addWidget(self.sync_audiobooks_state_lbl)
+        top_ab.addWidget(self.audiobooks_mode_combo)
         ab_layout.addLayout(top_ab)
         self.audiobooks_list = QListWidget()
         self.audiobooks_list.setAlternatingRowColors(True)
+        self.audiobooks_list.itemChanged.connect(self._on_track_checkbox_changed)
         ab_layout.addWidget(self.audiobooks_list, 1)
-        self.tabs.addTab(ab_tab, make_glyph_icon("audiobook", "#3a3a3c", 16), "")
+        self.tabs.addTab(ab_tab, make_glyph_icon("audiobook", "#3a3a3c", 16), tr("dev.tab_audiobooks"))
 
         # ---------- Tab 4: Podcasts ----------
         pod_tab = QWidget()
@@ -435,17 +467,33 @@ class DeviceSummaryPanel(QWidget):
         top_pod = QHBoxLayout()
         self.sync_podcasts_chk = QCheckBox()
         self.sync_podcasts_chk.setChecked(True)
+        self.sync_podcasts_state_lbl = self._new_state_badge(pod_tab)
         self.podcast_mode_combo = QComboBox()
         self.remove_played_on_sync_chk = QCheckBox()
         self.remove_played_on_sync_chk.setChecked(True)
+        self.remove_played_state_lbl = self._new_state_badge(pod_tab)
         top_pod.addWidget(self.sync_podcasts_chk)
+        top_pod.addWidget(self.sync_podcasts_state_lbl)
         top_pod.addWidget(self.podcast_mode_combo, 1)
         top_pod.addWidget(self.remove_played_on_sync_chk)
+        top_pod.addWidget(self.remove_played_state_lbl)
         pod_layout.addLayout(top_pod)
+
+        pod_selection_row = QHBoxLayout()
+        self.all_podcasts_chk = QCheckBox()
+        self.all_podcasts_chk.setChecked(True)
+        self.all_podcasts_state_lbl = self._new_state_badge(pod_tab)
+        self.pod_selection_hint_lbl = QLabel(pod_tab)
+        self.pod_selection_hint_lbl.setStyleSheet("color: #545458; font-size: 11px;")
+        pod_selection_row.addWidget(self.all_podcasts_chk)
+        pod_selection_row.addWidget(self.all_podcasts_state_lbl)
+        pod_selection_row.addWidget(self.pod_selection_hint_lbl, 1)
+        pod_layout.addLayout(pod_selection_row)
+
         self.podcasts_list = QListWidget()
         self.podcasts_list.setAlternatingRowColors(True)
         pod_layout.addWidget(self.podcasts_list, 1)
-        self.tabs.addTab(pod_tab, make_glyph_icon("podcast", "#3a3a3c", 16), "")
+        self.tabs.addTab(pod_tab, make_glyph_icon("podcast", "#3a3a3c", 16), tr("dev.tab_podcasts"))
 
         # ---------- Tab 5: Sync-Protokoll / System ----------
         log_tab = QWidget()
@@ -455,7 +503,7 @@ class DeviceSummaryPanel(QWidget):
         self.logs_list = QListWidget()
         self.logs_list.setAlternatingRowColors(True)
         log_layout.addWidget(self.logs_list, 1)
-        self.tabs.addTab(log_tab, make_glyph_icon("backup", "#3a3a3c", 16), "")
+        self.tabs.addTab(log_tab, make_glyph_icon("backup", "#3a3a3c", 16), tr("dev.tab_system"))
 
         root.addWidget(center_wrap, 1)
 
@@ -468,7 +516,7 @@ class DeviceSummaryPanel(QWidget):
 
         cap_left = QVBoxLayout()
         cap_left.setSpacing(1)
-        self.capacity_lbl = QLabel("256 GB", cap_footer)
+        self.capacity_lbl = QLabel("—", cap_footer)
         self.capacity_lbl.setStyleSheet("font-weight: 700; font-size: 12px; color: #1d1d1f;")
         self.sync_status_lbl = QLabel("", cap_footer)
         self.sync_status_lbl.setStyleSheet("color: #545458; font-size: 11px;")
@@ -485,7 +533,7 @@ class DeviceSummaryPanel(QWidget):
         self.apply_btn.clicked.connect(lambda: self.save_current_profile(silent=False))
 
         self.sync_now_btn = QPushButton(cap_footer)
-        self.sync_now_btn.setObjectName("IconPrimaryBtn")
+        self.sync_now_btn.setObjectName("PrimaryBtn")
         self.sync_now_btn.setIcon(make_glyph_icon("sync", "#ffffff", 16))
         self.sync_now_btn.setIconSize(QSize(16, 16))
         self.sync_now_btn.clicked.connect(self.trigger_sync)
@@ -508,6 +556,8 @@ class DeviceSummaryPanel(QWidget):
             self.remove_played_on_sync_chk,
         ):
             chk.toggled.connect(self._auto_save_if_ready)
+            chk.toggled.connect(self._update_sync_controls)
+        self.all_podcasts_chk.toggled.connect(self._on_all_podcasts_toggled)
         for cmb in (
             self.transcode_bitrate_combo,
             self.target_app_combo,
@@ -524,22 +574,29 @@ class DeviceSummaryPanel(QWidget):
         self._loading_device = True
         try:
             self.eject_done_btn.setText(tr("dev.done"))
-            self.check_update_btn.setText(tr("dev.check_update"))
+            self.check_update_btn.setText(tr("dev.software_status"))
+            self.pair_btn.setText(tr("dev.pair"))
             self.pair_btn.setToolTip(tr("dev.pair"))
             self.apply_btn.setText(tr("dev.apply"))
+            self.sync_now_btn.setText(tr("dev.sync"))
             self.sync_now_btn.setToolTip(tr("dev.sync"))
+            self.segmented_bar.setToolTip(tr("dev.capacity_estimate"))
+            self.capacity_lbl.setToolTip(tr("dev.capacity_estimate"))
 
-            self.tabs.setTabToolTip(0, tr("dev.tab_overview"))
-            self.tabs.setTabToolTip(1, tr("dev.tab_music"))
-            self.tabs.setTabToolTip(2, tr("dev.tab_movies"))
-            self.tabs.setTabToolTip(3, tr("dev.tab_audiobooks"))
-            self.tabs.setTabToolTip(4, tr("dev.tab_podcasts"))
-            self.tabs.setTabToolTip(5, tr("dev.tab_system"))
+            self.tabs.setTabText(0, tr("dev.tab_overview"))
+            self.tabs.setTabText(1, tr("dev.tab_music"))
+            self.tabs.setTabText(2, tr("dev.tab_movies"))
+            self.tabs.setTabText(3, tr("dev.tab_audiobooks"))
+            self.tabs.setTabText(4, tr("dev.tab_podcasts"))
+            self.tabs.setTabText(5, tr("dev.tab_system"))
+            for idx, key in enumerate(("dev.tab_overview", "dev.tab_music", "dev.tab_movies", "dev.tab_audiobooks", "dev.tab_podcasts", "dev.tab_system")):
+                self.tabs.setTabToolTip(idx, tr(key))
 
             self.backups_hdr_lbl.setText(tr("dev.backups_title"))
-            self.auto_bak_lbl.setText(tr("dev.auto_backup"))
-            self.rb_this_computer.setText(tr("dev.backup_this_computer"))
-            self.chk_encrypt_backup.setText(tr("dev.backup_encrypt"))
+            self.auto_bak_lbl.setText(tr("dev.backup_destination"))
+            self.backup_destination_lbl.setText(tr("dev.backup_local"))
+            self.chk_encrypt_backup.setText(tr("dev.backup_encrypt_unsupported"))
+            self.chk_encrypt_backup.setToolTip(tr("dev.backup_encrypt_unsupported"))
             self.bak_create_btn.setText(tr("dev.backup_create"))
             self.bak_restore_btn.setText(tr("dev.backup_restore"))
             self.dcim_import_btn.setToolTip(tr("dev.import_photos"))
@@ -556,6 +613,9 @@ class DeviceSummaryPanel(QWidget):
             self.sync_videos_chk.setText(tr("dev.sync_movies"))
             self.sync_audiobooks_chk.setText(tr("dev.sync_audiobooks"))
             self.sync_podcasts_chk.setText(tr("dev.sync_podcasts"))
+            self.remove_played_on_sync_chk.setText(tr("dev.remove_played"))
+            self.all_podcasts_chk.setText(tr("dev.pod_all_shows"))
+            self.pod_selection_hint_lbl.setText(tr("dev.pod_selected_hint"))
 
             cur_mm = self.music_mode_combo.currentData() or "all"
             self.music_mode_combo.clear()
@@ -603,28 +663,93 @@ class DeviceSummaryPanel(QWidget):
                 self._refresh_device_labels_and_bar(self._device)
         finally:
             self._loading_device = False
+        self._update_sync_controls()
+
+    def _update_sync_controls(self) -> None:
+        state_controls = (
+            (self.auto_sync_chk, self.auto_sync_state_lbl),
+            (self.two_way_sync_chk, self.two_way_state_lbl),
+            (self.transcode_chk, self.transcode_state_lbl),
+            (self.sync_music_chk, self.sync_music_state_lbl),
+            (self.sync_videos_chk, self.sync_videos_state_lbl),
+            (self.sync_audiobooks_chk, self.sync_audiobooks_state_lbl),
+            (self.sync_podcasts_chk, self.sync_podcasts_state_lbl),
+            (self.remove_played_on_sync_chk, self.remove_played_state_lbl),
+            (self.all_podcasts_chk, self.all_podcasts_state_lbl),
+        )
+        for checkbox, badge in state_controls:
+            self._set_state_badge(badge, checkbox.isChecked())
+
+        music_on = self.sync_music_chk.isChecked()
+        self.music_mode_combo.setEnabled(music_on)
+        self.playlist_list.setEnabled(music_on)
+
+        videos_on = self.sync_videos_chk.isChecked()
+        self.videos_mode_combo.setEnabled(videos_on)
+        self.videos_list.setEnabled(videos_on)
+
+        audiobooks_on = self.sync_audiobooks_chk.isChecked()
+        self.audiobooks_mode_combo.setEnabled(audiobooks_on)
+        self.audiobooks_list.setEnabled(audiobooks_on)
+
+        podcasts_on = self.sync_podcasts_chk.isChecked()
+        all_podcasts = self.all_podcasts_chk.isChecked()
+        self.podcast_mode_combo.setEnabled(podcasts_on)
+        self.remove_played_on_sync_chk.setEnabled(podcasts_on)
+        self.all_podcasts_chk.setEnabled(podcasts_on)
+        self.podcasts_list.setEnabled(podcasts_on and not all_podcasts)
+
+        self.transcode_bitrate_combo.setEnabled(self.transcode_chk.isChecked())
+
+    def _on_all_podcasts_toggled(self, use_all: bool) -> None:
+        was_loading = self._loading_device
+        if use_all:
+            self._loading_device = True
+            try:
+                for idx in range(self.podcasts_list.count()):
+                    self.podcasts_list.item(idx).setCheckState(Qt.CheckState.Checked)
+            finally:
+                self._loading_device = was_loading
+        self._update_sync_controls()
+        if not was_loading:
+            self._auto_save_if_ready()
+
+    def _on_track_checkbox_changed(self, item: QListWidgetItem) -> None:
+        if self._loading_device:
+            return
+        track_id = item.data(Qt.ItemDataRole.UserRole)
+        if track_id is not None:
+            self.db.set_track_checked(int(track_id), item.checkState() == Qt.CheckState.Checked)
 
     def _auto_save_if_ready(self) -> None:
         if not self._loading_device and self._device is not None:
             self.save_current_profile(silent=True)
 
-    def _refresh_device_labels_and_bar(self, device: AppleDevice) -> None:
-        self.mini_dev_ico.setPixmap(make_device_hero_pixmap(device.device_class, 24))
-        self.dev_icon_lbl.setPixmap(make_itunes_device_illustration(device.device_class, 78, 122))
+    def _refresh_device_identity(self, device: AppleDevice) -> None:
+        self.mini_dev_ico.setPixmap(make_device_hero_pixmap(device.device_class, 24, device.model_name))
+        self.dev_icon_lbl.setPixmap(
+            make_itunes_device_illustration(device.device_class, 78, 122, device.model_name)
+        )
         self.sub_dev_name_lbl.setText(device.name)
         self.dev_title_lbl.setText(device.name)
 
-        model_str = device.model_name if device.model_name and device.model_name != "Vorschau" else "iPhone / iOS"
+        if device.device_class == "ios_legacy":
+            model_str = tr("dev.legacy_model")
+        elif device.device_class == "ios_unknown":
+            model_str = tr("dev.unknown_model")
+        else:
+            model_str = device.model_name if device.model_name and device.model_name != "Vorschau" else "iPhone / iOS"
         self.dev_model_lbl.setText(model_str)
+        if device.total_bytes > 0:
+            total_gb = device.total_bytes / (1024**3)
+            capacity_text = f"{total_gb:.0f} GB"
+        else:
+            capacity_text = tr("dev.capacity_unknown")
+        self.dev_cap_spec_lbl.setText(f"{tr('dev.capacity_label')}: {capacity_text}")
+        self.capacity_lbl.setText(capacity_text)
 
-        tot_gb = (device.total_bytes / (1024**3)) if device.total_bytes > 0 else 256.0
-        free_gb = (device.free_bytes / (1024**3)) if device.total_bytes > 0 else 142.0
-        used_gb = max(0.0, tot_gb - free_gb)
-
-        self.dev_cap_spec_lbl.setText(f"{tr('dev.capacity_label')}: {tot_gb:.0f} GB")
         serial_short = device.udid.replace("-", "").upper()[:12]
         self.dev_serial_lbl.setText(f"{tr('dev.serial')}: {serial_short}")
-
         ver = f"iOS {device.product_version}" if device.product_version else "Firmware"
         self.dev_meta_lbl.setText(f"<b>{ver}</b><br>{tr('dev.software_up_to_date')}")
         self.battery_badge_lbl.setText(device.battery_status_label())
@@ -642,34 +767,104 @@ class DeviceSummaryPanel(QWidget):
                 "background: #e3f2e7; color: #1b5e20; border-radius: 9px; padding: 2px 9px; font-size: 11px; font-weight: 600;"
             )
 
-        self.capacity_lbl.setText(f"{tot_gb:.0f} GB")
-
-        # Berechne echte Mediatheks-Anteile + realistische Gerätebelegung für den mehrfarbigen iTunes-Balken
-        mus_bytes = sum(int(t.get("file_size") or 0) for t in self.db.list_tracks(media_kind="music"))
-        vid_bytes = sum(int(t.get("file_size") or 0) for t in self.db.list_tracks(media_kind="video"))
-        ab_bytes = sum(int(t.get("file_size") or 0) for t in self.db.list_tracks(media_kind="audiobook"))
-        pod_bytes = sum(int(e.get("file_size") or 0) for e in self.db.list_episodes(only_downloaded=False))
-
-        if used_gb > 1.0:
-            audio_gb = max(round(used_gb * 0.30, 1), mus_bytes / (1024**3))
-            video_gb = max(round(used_gb * 0.24, 1), vid_bytes / (1024**3))
-            pod_gb = max(round(used_gb * 0.07, 1), pod_bytes / (1024**3))
-            books_gb = max(round(used_gb * 0.05, 1), ab_bytes / (1024**3))
-            photos_gb = round(used_gb * 0.18, 1)
-            other_gb = max(0.5, round(used_gb - (audio_gb + video_gb + pod_gb + books_gb + photos_gb), 1))
+        is_ios = device.device_class in ("ios_modern", "ios_legacy", "ios_unknown")
+        paired = is_ios and device.paired
+        self.pair_btn.setText(tr("dev.paired" if paired else "dev.pair"))
+        self.pair_btn.setEnabled(device.device_class in ("ios_modern", "ios_unknown") and not paired)
+        if device.device_class == "ios_legacy":
+            self.pair_btn.setToolTip(tr("dev.legacy_note"))
+            self.sync_now_btn.setToolTip(tr("dev.legacy_sync_blocked"))
+            self.sync_now_btn.setEnabled(False)
+            self.sync_status_lbl.setText(tr("dev.legacy_sync_disabled_short"))
+            self.sync_status_lbl.setToolTip(tr("dev.legacy_note") + "\n" + tr("dev.legacy_sync_blocked"))
+            self._device_warning_active = True
+        elif device.device_class == "ios_unknown":
+            self.pair_btn.setToolTip(tr("dev.unknown_sync_blocked"))
+            self.sync_now_btn.setToolTip(tr("dev.unknown_sync_blocked"))
+            self.sync_now_btn.setEnabled(False)
+            self.sync_status_lbl.setText(tr("dev.unknown_sync_disabled_short"))
+            self.sync_status_lbl.setToolTip(tr("dev.unknown_sync_blocked"))
+            self._device_warning_active = True
         else:
-            audio_gb = video_gb = pod_gb = books_gb = photos_gb = other_gb = 0.0
+            self.pair_btn.setToolTip(tr("dev.paired" if paired else "dev.pair"))
+            self.sync_now_btn.setToolTip(tr("dev.sync"))
+            running = self._worker is not None and self._worker.isRunning()
+            self.sync_now_btn.setEnabled(not running)
+            if self._device_warning_active:
+                self.sync_status_lbl.clear()
+                self.sync_status_lbl.setToolTip("")
+                self._device_warning_active = False
+
+    def _refresh_capacity_bar(self, device: AppleDevice) -> None:
+        if device.total_bytes <= 0:
+            self.segmented_bar.set_breakdown(
+                [(tr("dev.seg_unknown"), 0.0, "#aeaeb2")], 1.0
+            )
+            self.segmented_bar.setToolTip(tr("dev.capacity_unknown"))
+            self.capacity_lbl.setToolTip(tr("dev.capacity_unknown"))
+            return
+
+        total_gb = device.total_bytes / (1024**3)
+        if not device.storage_available_known:
+            self.segmented_bar.set_breakdown(
+                [(tr("dev.capacity_total_only"), 0.0, "#aeaeb2")], total_gb
+            )
+            self.segmented_bar.setToolTip(tr("dev.capacity_total_only"))
+            self.capacity_lbl.setToolTip(tr("dev.capacity_total_only"))
+            return
+
+        free_bytes = max(0, min(device.total_bytes, device.free_bytes))
+        free_gb = free_bytes / (1024**3)
+        used_gb = max(0.0, total_gb - free_gb)
+
+        # Nur bekannte lokale Bibliotheksgrößen zuordnen; unbekannte Gerätebelegung bleibt
+        # als "Andere" sichtbar, statt plausible, aber erfundene Prozentwerte vorzugeben.
+        library_sizes = self.db.get_library_storage_totals()
+        remaining = used_gb
+        estimates: list[float] = []
+        for key in ("music", "video", "podcasts", "audiobook"):
+            amount = min(remaining, max(0, int(library_sizes.get(key, 0))) / (1024**3))
+            estimates.append(amount)
+            remaining = max(0.0, remaining - amount)
+        audio_gb, video_gb, pod_gb, books_gb = estimates
+        photos_gb = 0.0
+        other_gb = remaining
 
         segments = [
-            (tr("dev.seg_audio"), audio_gb, "#007aff"),     # iTunes Blau (Audio)
-            (tr("dev.seg_video"), video_gb, "#af52de"),     # iTunes Violett (Filme & TV)
-            (tr("dev.seg_podcasts"), pod_gb, "#5856d6"),    # Indigo (Podcasts)
-            (tr("dev.seg_books"), books_gb, "#ff9500"),     # iTunes Orange (Hörbücher/Bücher)
-            (tr("dev.seg_photos"), photos_gb, "#ffcc00"),   # iTunes Gelb (Fotos)
-            (tr("dev.seg_other"), other_gb, "#aeaeb2"),     # Grau (System/Andere)
-            (tr("dev.seg_free"), free_gb, "#e5e5ec"),       # Hellgrau (Frei)
+            (tr("dev.seg_audio"), audio_gb, "#007aff"),
+            (tr("dev.seg_video"), video_gb, "#af52de"),
+            (tr("dev.seg_podcasts"), pod_gb, "#5856d6"),
+            (tr("dev.seg_books"), books_gb, "#ff9500"),
+            (tr("dev.seg_photos"), photos_gb, "#ffcc00"),
+            (tr("dev.seg_other"), other_gb, "#aeaeb2"),
+            (tr("dev.seg_free"), free_gb, "#e5e5ec"),
         ]
-        self.segmented_bar.set_breakdown(segments, tot_gb)
+        self.segmented_bar.set_breakdown(segments, total_gb)
+        self.segmented_bar.setToolTip(tr("dev.capacity_estimate"))
+        self.capacity_lbl.setToolTip(tr("dev.capacity_estimate"))
+
+    def _refresh_device_labels_and_bar(self, device: AppleDevice) -> None:
+        self._refresh_device_identity(device)
+        self._refresh_capacity_bar(device)
+
+    def update_device_status(self, device: AppleDevice) -> None:
+        """Aktualisiert Akku/Identität bei der Geräteabfrage ohne erneut die Mediathek zu laden."""
+        if self._device is None or self._device.udid != device.udid:
+            return
+        previous_capacity = (
+            self._device.total_bytes,
+            self._device.free_bytes,
+            self._device.storage_available_known,
+        )
+        self._device = device
+        self._refresh_device_identity(device)
+        current_capacity = (device.total_bytes, device.free_bytes, device.storage_available_known)
+        if previous_capacity != current_capacity:
+            self._refresh_capacity_bar(device)
+
+    def refresh_capacity_bar(self) -> None:
+        if self._device is not None:
+            self._refresh_capacity_bar(self._device)
 
     def load_device(self, device: AppleDevice) -> None:
         self._loading_device = True
@@ -685,6 +880,10 @@ class DeviceSummaryPanel(QWidget):
         self._refresh_device_labels_and_bar(device)
 
         self.target_app_combo.setEnabled(device.device_class == "ios_modern")
+        worker_running = self._worker is not None and self._worker.isRunning()
+        self.sync_now_btn.setEnabled(
+            device.device_class not in ("ios_legacy", "ios_unknown") and not worker_running
+        )
         idx_app = self.target_app_combo.findData(profile.get("target_ios_app"))
         if idx_app >= 0:
             self.target_app_combo.setCurrentIndex(idx_app)
@@ -731,25 +930,36 @@ class DeviceSummaryPanel(QWidget):
         for vt in self.db.list_tracks(media_kind="video"):
             it = QListWidgetItem(f"{vt['title']}" + (f"  ({vt['year']})" if vt.get("year") else ""))
             it.setIcon(make_glyph_icon("video", "#515154", 15))
+            it.setData(Qt.ItemDataRole.UserRole, int(vt["id"]))
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if vt.get("checked", 1) else Qt.CheckState.Unchecked)
             self.videos_list.addItem(it)
 
         self.audiobooks_list.clear()
         for abt in self.db.list_tracks(media_kind="audiobook"):
             it = QListWidgetItem(f"{abt['title']}  ·  {abt.get('artist') or ''}".strip(" ·"))
             it.setIcon(make_glyph_icon("audiobook", "#515154", 15))
+            it.setData(Qt.ItemDataRole.UserRole, int(abt["id"]))
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if abt.get("checked", 1) else Qt.CheckState.Unchecked)
             self.audiobooks_list.addItem(it)
 
         sel_pods = set(json.loads(profile.get("selected_podcasts_json") or "[]"))
+        all_pods_mode = str(profile.get("podcast_selection_mode") or "all") != "selected"
+        self.all_podcasts_chk.setChecked(all_pods_mode)
         self.podcasts_list.clear()
         for pod in self.db.list_podcasts():
             item = QListWidgetItem(f"{pod['title']}  ({pod['downloaded_count'] or 0})")
             item.setIcon(make_glyph_icon("podcast", "#515154", 15))
             item.setData(Qt.ItemDataRole.UserRole, int(pod["id"]))
-            item.setCheckState(Qt.CheckState.Checked if int(pod["id"]) in sel_pods else Qt.CheckState.Unchecked)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            is_selected = all_pods_mode or int(pod["id"]) in sel_pods
+            item.setCheckState(Qt.CheckState.Checked if is_selected else Qt.CheckState.Unchecked)
             self.podcasts_list.addItem(item)
 
         self._reload_logs()
         self._loading_device = False
+        self._update_sync_controls()
 
     def _show_software_status(self) -> None:
         if not self._device:
@@ -801,6 +1011,7 @@ class DeviceSummaryPanel(QWidget):
                 "sync_podcasts": self.sync_podcasts_chk.isChecked(),
                 "sync_podcasts_mode": str(self.podcast_mode_combo.currentData() or "unplayed"),
                 "selected_podcasts": sel_pods,
+                "podcast_selection_mode": "all" if self.all_podcasts_chk.isChecked() else "selected",
                 "remove_played_podcasts_on_sync": self.remove_played_on_sync_chk.isChecked(),
                 "two_way_status_sync": self.two_way_sync_chk.isChecked(),
                 "transcode_for_device": self.transcode_chk.isChecked(),
@@ -812,6 +1023,15 @@ class DeviceSummaryPanel(QWidget):
 
     def trigger_sync(self) -> None:
         if not self._device:
+            return
+        if self._device.device_class in ("ios_legacy", "ios_unknown"):
+            message_key = (
+                "dev.legacy_sync_blocked"
+                if self._device.device_class == "ios_legacy"
+                else "dev.unknown_sync_blocked"
+            )
+            self.sync_status_lbl.setToolTip(tr(message_key))
+            QMessageBox.warning(self, tr("dev.sync"), tr(message_key))
             return
         self.save_current_profile(silent=True)
         self.sync_now_btn.setEnabled(False)
@@ -825,13 +1045,17 @@ class DeviceSummaryPanel(QWidget):
         self._worker.start()
 
     def _on_sync_done(self, res: dict[str, Any]) -> None:
-        self.sync_now_btn.setEnabled(True)
+        self.sync_now_btn.setEnabled(
+            bool(self._device and self._device.device_class not in ("ios_legacy", "ios_unknown"))
+        )
         self.sync_status_lbl.setText(f"+{res['copied']} / -{res['removed']}")
         self._reload_logs()
         self.sync_completed.emit(res["summary"])
 
     def _on_sync_failed(self, err: str) -> None:
-        self.sync_now_btn.setEnabled(True)
+        self.sync_now_btn.setEnabled(
+            bool(self._device and self._device.device_class not in ("ios_legacy", "ios_unknown"))
+        )
         self.sync_status_lbl.setText(err)
         self._reload_logs()
         QMessageBox.warning(self, "Sync", err)
@@ -839,7 +1063,10 @@ class DeviceSummaryPanel(QWidget):
     def _pair_device(self) -> None:
         if not self._device:
             return
-        _ok, msg = self.sync_mgr.pair_ios_device(self._device.udid)
+        ok, msg = self.sync_mgr.pair_ios_device(self._device.udid)
+        if ok:
+            self._device.paired = True
+            self._refresh_device_identity(self._device)
         QMessageBox.information(self, tr("dev.pair"), msg)
 
     def _run_backup(self) -> None:
