@@ -206,9 +206,17 @@ jobs:
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
-          set -e
-          mkdir -p public/repo
+          # Skript in eine Datei schreiben und mit set -x ausfuehren, damit bei
+          # einem Fehler die abgebrochene Zeile als Annotation sichtbar wird.
+          cat > /tmp/import.sh <<'SH'
+          #!/usr/bin/env bash
+          set -euxo pipefail
 
+          command -v ostree || echo "ostree fehlt"
+          command -v flatpak || echo "flatpak fehlt"
+          ls -la bundles/
+
+          mkdir -p public/repo
           # public/repo muss ein gueltiges OSTree-Repository sein, sonst
           # scheitert "flatpak build-import-bundle" mit "not a valid repository".
           # Bei einem erneuten Lauf wird das vorhandene Repository weiterverwendet.
@@ -216,14 +224,14 @@ jobs:
             ostree init --repo=public/repo --mode=archive
           fi
 
-          if [ -n "${GPG_PRIVATE_KEY}" ]; then
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
             base64 -d <<< "${GPG_PRIVATE_KEY}" | gpg --batch --import
             KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')"
-            echo "Signiere mit Schlüssel ${KEY_ID}"
+            echo "Signiere mit Schluessel ${KEY_ID}"
             export SIGN_ARGS="--gpg-sign=${KEY_ID} --gpg-homedir=${GNUPGHOME:-$HOME/.gnupg}"
             gpg --armor --export "${KEY_ID}" > public/repo/tunesync.gpg
           else
-            echo "Kein GPG_PRIVATE_KEY gesetzt: Repository wird unsigniert veröffentlicht."
+            echo "Kein GPG_PRIVATE_KEY gesetzt: Repository wird unsigniert veroeffentlicht."
             export SIGN_ARGS=""
             # Unsigniertes Repository: Signaturpruefung abschalten, sonst
             # verweigert flatpak den Import unsignierter Bundles.
@@ -233,24 +241,30 @@ jobs:
           shopt -s nullglob
           bundles_found=(bundles/*.flatpak)
           if [ ${#bundles_found[@]} -eq 0 ]; then
-            echo "::error::Keine Bundle-Dateien unter bundles/ gefunden."
-            ls -laR bundles || true
+            echo "Keine Bundle-Dateien unter bundles/ gefunden." >&2
             exit 1
           fi
 
           for bundle in "${bundles_found[@]}"; do
             echo "Importiere ${bundle}"
-            if ! flatpak build-import-bundle -v ${SIGN_ARGS} public/repo "${bundle}"; then
-              echo "::error::Import von ${bundle} fehlgeschlagen."
-              exit 1
-            fi
+            flatpak build-import-bundle ${SIGN_ARGS} public/repo "${bundle}"
           done
 
           flatpak build-update-repo ${SIGN_ARGS} \
             --title="TuneSync" \
-            --comment="TuneSync – Mediathek und Apple-Geräte-Sync" \
+            --comment="TuneSync - Mediathek und Apple-Geraete-Sync" \
             --default-branch=stable \
             public/repo
+          SH
+
+          if ! bash /tmp/import.sh > /tmp/repo.log 2>&1; then
+            echo "--- vollstaendiges Protokoll ---"
+            cat /tmp/repo.log
+            LAST="$(tail -n 6 /tmp/repo.log | tr '\n' ' | ' | cut -c1-1800)"
+            echo "::error::Repository-Import fehlgeschlagen: ${LAST}"
+            exit 1
+          fi
+          tail -n 25 /tmp/repo.log
 
       - name: .flatpakrepo, Signaturschlüssel und Startseite erzeugen
         run: |
