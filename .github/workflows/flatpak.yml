@@ -235,7 +235,8 @@ jobs:
             export SIGN_ARGS=""
             # Unsigniertes Repository: Signaturpruefung abschalten, sonst
             # verweigert flatpak den Import unsignierter Bundles.
-            ostree config --repo=public/repo set core gpg-verify false
+            # --repo gehoert VOR den Unterbefehl, Schluessel als ein Argument
+            ostree --repo=public/repo config set core.gpg-verify false
           fi
 
           shopt -s nullglob
