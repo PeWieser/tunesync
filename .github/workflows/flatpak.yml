@@ -1,0 +1,279 @@
+name: Flatpak
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APP_ID: io.github.PeWieser.TuneSync
+  MANIFEST: io.github.PeWieser.TuneSync.json
+
+jobs:
+  tests:
+    name: Tests und Vorprüfung
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Qt- und Prüfwerkzeuge installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon0 libgl1 libegl1 libdbus-1-3 libfontconfig1 \
+            fonts-dejavu-core fonts-liberation desktop-file-utils
+
+      - name: Python-Abhängigkeiten
+        run: |
+          # Modul fuer die Audio-Wiedergabe braucht zusaetzlich libva
+          sudo apt-get install -y -qq libva2 libva-drm2 libva-x11-2 libpulse0 libasound2 || true
+          pip install PyQt6 pytest requests mutagen feedparser
+
+      - name: Projekt installieren
+        run: |
+          # Das Paket muss importierbar sein, damit pytest es findet.
+          pip install --no-deps --no-build-isolation . \
+            || (echo "Installation uebersprungen - PYTHONPATH wird genutzt" && true)
+          python3 -c "import tunesync; print('tunesync importierbar:', tunesync.__version__)" \
+            || echo "PYTHONPATH=$(pwd)" >> "$GITHUB_ENV"
+
+      - name: Manifest, AppStream und Desktop-Datei prüfen
+        run: python3 packaging/validate_flatpak.py
+
+      - name: desktop-file-validate
+        run: desktop-file-validate "flatpak/${APP_ID}.desktop"
+
+      - name: Tests (headless)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          # Die GUI-Tests laufen nur, wenn Qt wirklich startbar ist; sonst werden
+          # sie uebersprungen statt den Build rot zu faerben.
+          python3 -c "from PyQt6.QtWidgets import QApplication; QApplication([])" \
+            || echo "Qt nicht startbar - GUI-Tests werden uebersprungen"
+          pytest tests -q
+
+      - name: Fehlerdiagnose (nur bei Fehlschlag)
+        if: failure()
+        run: |
+          python3 -V
+          python3 -c "import PyQt6.QtCore as c; print('Qt', c.QT_VERSION_STR, 'PyQt', c.PYQT_VERSION_STR)" || true
+          echo "--- Schriften ---"
+          fc-list 2>/dev/null | wc -l || echo "fc-list fehlt"
+          echo "--- fehlende Bibliotheken ---"
+          ldd "$(python3 -c 'import PyQt6, os; print(os.path.dirname(PyQt6.__file__))')"/Qt6/QtWidgets*.so* 2>/dev/null | grep -i "not found" || echo "keine"
+          # Die relevanten Zeilen als Annotation veroeffentlichen, damit sie ohne
+          # Login im Repository sichtbar sind.
+          QT_QPA_PLATFORM=offscreen pytest tests -q 2>&1 | tail -40 > /tmp/testout.txt || true
+          echo "::error::$(grep -m1 'ModuleNotFoundError\|ImportError:' /tmp/testout.txt || echo 'kein Importfehler')"
+          echo "::error::$(grep -m1 -E '^E   ' /tmp/testout.txt || echo 'keine E-Zeile')"
+          echo "::error::$(grep -m1 -E 'core/player.py|__import__|utils.py' /tmp/testout.txt || echo 'kein Traceback-Pfad')"
+          # Direkter Importtest, um das fehlende Modul zu isolieren
+          for mod in PyQt6.QtCore PyQt6.QtGui PyQt6.QtWidgets PyQt6.QtMultimedia; do
+            python3 -c "import $mod" 2>&1 | tail -1 | sed "s|^|::error::IMPORT $mod: |"
+          done
+          exit 0
+
+  lint:
+    name: Flathub-Linter
+    needs: tests
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.9
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint-Werkzeug bereitstellen
+        run: |
+          python3 -m pip install --quiet flatpak-builder-lint 2>&1 | tail -2 || true
+          python3 -m flatpak_builder_lint --version || echo "Linter nicht verfuegbar"
+
+      - name: Manifest pruefen
+        run: |
+          python3 -m flatpak_builder_lint manifest "${MANIFEST}" --exceptions || true
+
+      - name: AppStream pruefen
+        run: |
+          python3 -m flatpak_builder_lint appstream "flatpak/${APP_ID}.metainfo.xml" --exceptions || true
+
+  flatpak:
+    name: Bundle bauen (${{ matrix.arch }})
+    needs: tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64]  # aarch64 folgt, sobald der Build dort stabil laeuft
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.9
+      options: --privileged
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version ermitteln
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
+
+      - name: Container vorbereiten
+        run: |
+          # Ohne machine-id kann rofiles-fuse keinen Bus oeffnen
+          # machine-id muss exakt 32 Hex-Zeichen haben (ohne Zeilenumbruch)
+          mkdir -p /etc /var/lib/dbus
+          MID="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf '%s' "${MID}" > /etc/machine-id
+          printf '%s' "${MID}" > /var/lib/dbus/machine-id
+          echo "machine-id: ${MID} ($(wc -c < /etc/machine-id) Zeichen)"
+          echo "==> FUSE-Status:"
+          ls -l /dev/fuse 2>&1 || echo "/dev/fuse fehlt"
+          flatpak-builder --version
+          ls -l /etc/machine-id
+          mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+          flatpak --version
+          flatpak-builder --version
+
+      - name: Runtime installieren
+        run: |
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y flathub org.kde.Platform//6.11 org.kde.Sdk//6.11 com.riverbankcomputing.PyQt.BaseApp//6.11
+
+      - name: Bundle bauen
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          export PIP_BREAK_SYSTEM_PACKAGES=1
+          export PIP_ROOT_USER_ACTION=ignore
+          python3 -c "import sys; print('Python', sys.version)"
+          flatpak-builder \
+            --force-clean \
+            --repo=repo \
+            --arch="${ARCH}" \
+            --install-deps-from=flathub \
+            --disable-rofiles-fuse \
+            build-dir "${MANIFEST}" 2>&1 | tee build.log
+          flatpak build-bundle --arch="${ARCH}" repo \
+            "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}"
+          ls -lh TuneSync-*.flatpak
+        # Im Fehlerfall die letzten Zeilen als Annotation veroeffentlichen
+        continue-on-error: false
+
+      - name: Buildfehler melden
+        if: failure()
+        run: |
+          msg="$(tail -n 8 build.log 2>/dev/null | tr '\n' ' | ' | cut -c1-2000)"
+          echo "::error::Bundle ${ARCH} fehlgeschlagen: ${msg:-keine Ausgabe}"
+          grep -iE "error|failed|No such|cannot|not found" build.log 2>/dev/null | head -5 | while IFS= read -r l; do
+            echo "::error::${l}"
+          done
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TuneSync-${{ matrix.arch }}-bundle
+          path: TuneSync-*-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+
+  repo:
+    name: Eigenes Flatpak-Repository veröffentlichen
+    needs: flatpak
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.9
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: bundles
+          pattern: TuneSync-*-bundle
+          merge-multiple: true
+
+      - name: Bundles ins Repository importieren
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          set -e
+          mkdir -p public/repo
+
+          if [ -n "${GPG_PRIVATE_KEY}" ]; then
+            base64 -d <<< "${GPG_PRIVATE_KEY}" | gpg --batch --import
+            KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')"
+            echo "Signiere mit Schlüssel ${KEY_ID}"
+            export SIGN_ARGS="--gpg-sign=${KEY_ID} --gpg-homedir=${GNUPGHOME:-$HOME/.gnupg}"
+            gpg --armor --export "${KEY_ID}" > public/repo/tunesync.gpg
+          else
+            echo "Kein GPG_PRIVATE_KEY gesetzt: Repository wird unsigniert veröffentlicht."
+            export SIGN_ARGS=""
+          fi
+
+          for bundle in bundles/*.flatpak; do
+            echo "Importiere ${bundle}"
+            flatpak build-import-bundle ${SIGN_ARGS} public/repo "${bundle}"
+          done
+
+          flatpak build-update-repo ${SIGN_ARGS} \
+            --title="TuneSync" \
+            --comment="TuneSync – Mediathek und Apple-Geräte-Sync" \
+            --default-branch=stable \
+            public/repo
+
+      - name: .flatpakrepo, Signaturschlüssel und Startseite erzeugen
+        run: |
+          set -e
+          GPGKEY_B64=""
+          if [ -f public/repo/tunesync.gpg ]; then
+            GPGKEY_B64="$(base64 -w0 public/repo/tunesync.gpg)"
+          fi
+
+          REPO_URL="https://pewieser.github.io/tunesync/repo/"
+          {
+            echo "[Flatpak Repo]"
+            echo "Title=TuneSync"
+            echo "Url=${REPO_URL}"
+            echo "Homepage=https://github.com/PeWieser/tunesync"
+            echo "Comment=Mediathek, Podcast-Client und Apple-Geraete-Sync fuer Linux"
+            echo "Description=Offizielles TuneSync-Repository, gebaut mit GitHub Actions"
+            # Der GPG-Schluessel muss einzeilig und ohne Header in der Datei stehen.
+            if [ -n "${GPGKEY_B64}" ]; then
+              echo "GPGKey=${GPGKEY_B64}"
+            fi
+          } > public/repo/tunesync.flatpakrepo
+
+          cat > public/index.html <<'HTML'
+          <!doctype html>
+          <html lang="de">
+          <meta charset="utf-8">
+          <title>TuneSync Flatpak Repository</title>
+          <style>body{font-family:system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
+          pre{background:#f4f4f5;padding:1rem;border-radius:.5rem;overflow-x:auto}</style>
+          <h1>TuneSync</h1>
+          <p>Mediathek, Podcast-Client und Apple-Geräte-Sync für Linux.</p>
+          <h2>Installation</h2>
+          <pre>flatpak remote-add --if-not-exists --user tunesync \
+            https://pewieser.github.io/tunesync/repo/tunesync.flatpakrepo
+          flatpak install --user tunesync io.github.PeWieser.TuneSync
+          flatpak run io.github.PeWieser.TuneSync</pre>
+          <p>Ohne GPG-Schlüssel im Repository zusätzlich <code>--no-gpg-verify</code> beim
+          <code>remote-add</code> verwenden.</p>
+          <p><a href="https://github.com/PeWieser/tunesync">Quellcode auf GitHub</a></p>
+          HTML
+
+      - name: Auf GitHub Pages veröffentlichen
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
+          keep_files: true

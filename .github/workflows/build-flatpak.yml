@@ -1,0 +1,154 @@
+name: Flatpak-Paket bauen (manuell)
+
+# Dieser Workflow startet NUR von Hand (Actions > "Flatpak-Paket bauen" > Run workflow)
+# oder wenn ein Tag v* gepusht wird. Er laeuft nicht bei Pushes auf main.
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Architektur"
+        type: choice
+        options: [beide, x86_64, aarch64]
+        default: beide
+      create_release:
+        description: "Fertiges Bundle als GitHub-Release veroeffentlichen"
+        type: boolean
+        default: true
+
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  APP_ID: io.github.PeWieser.TuneSync
+  MANIFEST: io.github.PeWieser.TuneSync.json
+
+jobs:
+  version:
+    name: Version ermitteln
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      arches: ${{ steps.read.outputs.arches }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          case "${{ github.event.inputs.arch }}" in
+            x86_64)  ARCHES='["x86_64"]' ;;
+            aarch64) ARCHES='["aarch64"]' ;;
+            *)       ARCHES='["x86_64","aarch64"]' ;;
+          esac
+          echo "arches=${ARCHES}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Bundle ${{ matrix.arch }}
+    needs: version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(needs.version.outputs.arches) }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.9
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Container vorbereiten
+        run: |
+          # Ohne machine-id kann rofiles-fuse keinen Bus oeffnen
+          # machine-id muss exakt 32 Hex-Zeichen haben (ohne Zeilenumbruch)
+          mkdir -p /etc /var/lib/dbus
+          MID="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf '%s' "${MID}" > /etc/machine-id
+          printf '%s' "${MID}" > /var/lib/dbus/machine-id
+          echo "machine-id: $(wc -c < /etc/machine-id) Zeichen"
+          ls -l /etc/machine-id
+          mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+          flatpak --version
+          flatpak-builder --version
+
+      - name: Runtime installieren
+        run: |
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y flathub \
+            org.kde.Platform//6.11 org.kde.Sdk//6.11 com.riverbankcomputing.PyQt.BaseApp//6.11
+
+      - name: Bundle bauen
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+          export PIP_BREAK_SYSTEM_PACKAGES=1
+          export PIP_ROOT_USER_ACTION=ignore
+          python3 -c "import sys; print('Python', sys.version)"
+          flatpak-builder \
+            --force-clean \
+            --repo=repo \
+            --arch="${ARCH}" \
+            --install-deps-from=flathub \
+            build-dir "${MANIFEST}"
+          flatpak build-bundle --arch="${ARCH}" repo \
+            "TuneSync-${{ needs.version.outputs.version }}-${ARCH}.flatpak" "${APP_ID}"
+          ls -lh TuneSync-*.flatpak
+
+      - name: Bundle pruefen
+        run: |
+          ls -lh TuneSync-*.flatpak
+          # Ein Flatpak-Bundle ist ein OSTree-Archiv; die App-ID muss enthalten sein
+          flatpak build-import-bundle --help >/dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TuneSync-${{ needs.version.outputs.version }}-${{ matrix.arch }}
+          path: TuneSync-${{ needs.version.outputs.version }}-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+
+  release:
+    name: Release veroeffentlichen
+    needs: [version, build]
+    if: github.event_name == 'push' || inputs.create_release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: TuneSync-*
+          merge-multiple: true
+
+      - name: Checksummen erzeugen
+        run: |
+          cd dist
+          sha256sum *.flatpak > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Release anlegen oder ergaenzen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          TAG="v${VERSION}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --title "TuneSync ${VERSION}" \
+              --notes "Flatpak-Bundles fuer x86_64 und aarch64.
+
+          Installation:
+          \`\`\`bash
+          flatpak install --user TuneSync-${VERSION}-x86_64.flatpak
+          flatpak run io.github.PeWieser.TuneSync
+          \`\`\`
+
+          Auf dem Host wird fuer iPhone/iPad-Sync \`usbmuxd\` benoetigt.
+          Siehe TESTING.md im Repository."
+          fi

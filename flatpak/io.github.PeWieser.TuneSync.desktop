@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=TuneSync
+GenericName=Media Library & Apple Sync
+GenericName[de]=Mediathek & Apple-Sync
+Comment=Manage music, movies, audiobooks, podcasts, and sync with iPhone, iPad, and iPod
+Comment[de]=Musik, Filme, Hörbücher und Podcasts verwalten und mit iPhone, iPad und iPod synchronisieren
+Exec=tunesync
+Icon=io.github.PeWieser.TuneSync
+Terminal=false
+StartupWMClass=TuneSync
+Categories=AudioVideo;Audio;Video;Player;
+Keywords=Music;Podcast;Audiobook;iPhone;iPad;iPod;Sync;Library;
+Keywords[de]=Musik;Podcast;Hörbuch;iPhone;iPad;iPod;Synchronisierung;Mediathek;
