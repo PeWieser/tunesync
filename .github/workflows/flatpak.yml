@@ -161,9 +161,10 @@ jobs:
             --arch="${ARCH}" \
             --install-deps-from=flathub \
             --disable-rofiles-fuse \
+            --default-branch=stable \
             build-dir "${MANIFEST}" 2>&1 | tee build.log
           flatpak build-bundle --arch="${ARCH}" repo \
-            "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}"
+            "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}" stable
           ls -lh TuneSync-*.flatpak
         # Im Fehlerfall die letzten Zeilen als Annotation veroeffentlichen
         continue-on-error: false
@@ -208,6 +209,13 @@ jobs:
           set -e
           mkdir -p public/repo
 
+          # public/repo muss ein gueltiges OSTree-Repository sein, sonst
+          # scheitert "flatpak build-import-bundle" mit "not a valid repository".
+          # Bei einem erneuten Lauf wird das vorhandene Repository weiterverwendet.
+          if [ ! -f public/repo/config ]; then
+            ostree init --repo=public/repo --mode=archive
+          fi
+
           if [ -n "${GPG_PRIVATE_KEY}" ]; then
             base64 -d <<< "${GPG_PRIVATE_KEY}" | gpg --batch --import
             KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')"
@@ -217,11 +225,25 @@ jobs:
           else
             echo "Kein GPG_PRIVATE_KEY gesetzt: Repository wird unsigniert veröffentlicht."
             export SIGN_ARGS=""
+            # Unsigniertes Repository: Signaturpruefung abschalten, sonst
+            # verweigert flatpak den Import unsignierter Bundles.
+            ostree config --repo=public/repo set core gpg-verify false
           fi
 
-          for bundle in bundles/*.flatpak; do
+          shopt -s nullglob
+          bundles_found=(bundles/*.flatpak)
+          if [ ${#bundles_found[@]} -eq 0 ]; then
+            echo "::error::Keine Bundle-Dateien unter bundles/ gefunden."
+            ls -laR bundles || true
+            exit 1
+          fi
+
+          for bundle in "${bundles_found[@]}"; do
             echo "Importiere ${bundle}"
-            flatpak build-import-bundle ${SIGN_ARGS} public/repo "${bundle}"
+            if ! flatpak build-import-bundle -v ${SIGN_ARGS} public/repo "${bundle}"; then
+              echo "::error::Import von ${bundle} fehlgeschlagen."
+              exit 1
+            fi
           done
 
           flatpak build-update-repo ${SIGN_ARGS} \

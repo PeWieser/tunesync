@@ -42,7 +42,10 @@ jobs:
           case "${{ github.event.inputs.arch }}" in
             x86_64)  ARCHES='["x86_64"]' ;;
             aarch64) ARCHES='["aarch64"]' ;;
-            *)       ARCHES='["x86_64","aarch64"]' ;;
+            beide)   ARCHES='["x86_64","aarch64"]' ;;
+            # Tag-Push ohne Eingabe: nur x86_64, der aarch64-Cross-Build
+            # scheitert derzeit an libusb (Exec format error).
+            *)       ARCHES='["x86_64"]' ;;
           esac
           echo "arches=${ARCHES}" >> "$GITHUB_OUTPUT"
 
@@ -93,9 +96,11 @@ jobs:
             --repo=repo \
             --arch="${ARCH}" \
             --install-deps-from=flathub \
+            --disable-rofiles-fuse \
+            --default-branch=stable \
             build-dir "${MANIFEST}"
           flatpak build-bundle --arch="${ARCH}" repo \
-            "TuneSync-${{ needs.version.outputs.version }}-${ARCH}.flatpak" "${APP_ID}"
+            "TuneSync-${{ needs.version.outputs.version }}-${ARCH}.flatpak" "${APP_ID}" stable
           ls -lh TuneSync-*.flatpak
 
       - name: Bundle pruefen
