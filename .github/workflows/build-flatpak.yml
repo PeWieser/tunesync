@@ -99,8 +99,8 @@ jobs:
             --disable-rofiles-fuse \
             --default-branch=stable \
             build-dir "${MANIFEST}"
-          flatpak build-bundle --arch="${ARCH}" --branch=stable repo \
-            "TuneSync-${{ needs.version.outputs.version }}-${ARCH}.flatpak" "${APP_ID}"
+          flatpak build-bundle --arch="${ARCH}" repo \
+            "TuneSync-${{ needs.version.outputs.version }}-${ARCH}.flatpak" "${APP_ID}" stable
           ls -lh TuneSync-*.flatpak
 
       - name: Bundle pruefen

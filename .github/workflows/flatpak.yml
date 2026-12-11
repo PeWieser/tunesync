@@ -163,8 +163,8 @@ jobs:
             --disable-rofiles-fuse \
             --default-branch=stable \
             build-dir "${MANIFEST}" 2>&1 | tee build.log
-          flatpak build-bundle --arch="${ARCH}" --branch=stable repo \
-            "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}"
+          flatpak build-bundle --arch="${ARCH}" repo \
+            "TuneSync-${VERSION}-${ARCH}.flatpak" "${APP_ID}" stable
           ls -lh TuneSync-*.flatpak
         # Im Fehlerfall die letzten Zeilen als Annotation veroeffentlichen
         continue-on-error: false
