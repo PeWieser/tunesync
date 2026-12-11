@@ -357,6 +357,30 @@ QRadioButton::indicator:checked {{
     image: url("{_RADIO_CHECKED_URI}");
 }}
 
+QLabel#ToggleState {{
+    min-width: 38px;
+    min-height: 19px;
+    padding: 1px 6px;
+    border: 1px solid #b8b8c2;
+    border-radius: 9px;
+    background-color: #ececf1;
+    color: #3a3a3c;
+    font-size: 10px;
+    font-weight: 700;
+}}
+
+QLabel#ToggleState[toggleState="on"] {{
+    border-color: #78a68a;
+    background-color: #e4f1e8;
+    color: #14532d;
+}}
+
+QLabel#ToggleState[toggleState="off"] {{
+    border-color: #b8b8c2;
+    background-color: #ececf1;
+    color: #3a3a3c;
+}}
+
 QScrollBar:vertical {{
     background: transparent;
     width: 9px;
@@ -498,6 +522,18 @@ QPushButton#PrimaryBtn:hover {{
     background-color: #0055b8;
 }}
 
+/* Disabled sync controls must not retain the strong primary-action color. */
+QPushButton#PrimaryBtn:disabled {{
+    background-color: #d8dce3;
+    border: 1px solid #c5cad3;
+    color: #565d68;
+}}
+
+QPushButton#PrimaryBtn:disabled:hover {{
+    background-color: #d8dce3;
+    border-color: #c5cad3;
+}}
+
 QPushButton#IconBtn {{
     background-color: #ffffff;
     border: 1px solid #c8c8d2;
@@ -546,9 +582,9 @@ QPushButton#SegBtn {{
 }}
 
 QPushButton#SegBtn:checked {{
-    background-color: #ffffff;
-    border-color: #0066d6;
-    color: #0066d6;
+    background-color: #dcecff;
+    border: 2px solid #0066d6;
+    color: #003f86;
 }}
 
 /* Karten & Container */

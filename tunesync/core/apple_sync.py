@@ -26,6 +26,7 @@ import struct
 from typing import Any, Callable, Optional
 
 from .database import Database
+from .i18n import tr
 from .library import TRANSCODE_SOURCE_EXTENSIONS, MediaLibraryManager, transcode_audio_for_device
 
 KNOWN_IOS_MEDIA_APPS: dict[str, str] = {
@@ -41,7 +42,7 @@ KNOWN_IOS_MEDIA_APPS: dict[str, str] = {
 class AppleDevice:
     udid: str
     name: str
-    device_class: str  # "ios_modern" oder "ipod_classic"
+    device_class: str  # ios_modern, ios_legacy (iPod touch 1G), ios_unknown oder ipod_classic
     model_name: str = ""
     product_version: str = ""
     battery_percent: int = -1
@@ -53,6 +54,8 @@ class AppleDevice:
     paired: bool = True
     mount_point: str = ""  # Für klassische iPods
     installed_media_apps: list[tuple[str, str]] = field(default_factory=list)
+    # True only when the device explicitly reported free-space telemetry. Zero is valid.
+    storage_available_known: bool = False
 
     def battery_status_label(self) -> str:
         """Kompakter Akkustatus (nur Zahl & Ladestatus)."""
@@ -163,6 +166,7 @@ class AppleDeviceManager:
                     total_bytes=256 * 1024**3,
                     free_bytes=142 * 1024**3,
                     paired=True,
+                    storage_available_known=True,
                     mount_point=str(demo_root),
                     installed_media_apps=[
                         ("org.videolan.vlc-ios", "VLC for Mobile"),
@@ -193,18 +197,27 @@ class AppleDeviceManager:
             ios_ver = ""
             total_b = 0
             free_b = 0
+            free_space_known = False
+            device_class = "ios_unknown"
             batt = -1
             batt_charging = False
             batt_full = False
             ext_power = False
 
-            if paired and shutil.which("ideviceinfo"):
+            if paired and _has_cmd("ideviceinfo"):
                 rc_i, info_out, _ = _run_cmd(["ideviceinfo", "-u", udid], timeout=8)
                 if rc_i == 0:
                     kv = self._parse_kv(info_out)
                     name = kv.get("DeviceName", name)
-                    model = kv.get("ProductType", model)
+                    product_type = (kv.get("ProductType") or "").strip()
+                    model = product_type or model
                     ios_ver = kv.get("ProductVersion", "")
+                    if product_type:
+                        device_class = "ios_modern"
+                        if product_type.lower() == "ipod1,1":
+                            # The first-generation iPod touch uses an obsolete database/protocol
+                            # stack. Detect it explicitly so we never treat it like current iOS.
+                            device_class = "ios_legacy"
 
                 rc_d, disk_out, _ = _run_cmd(
                     ["ideviceinfo", "-u", udid, "-q", "com.apple.disk_usage"],
@@ -212,8 +225,19 @@ class AppleDeviceManager:
                 )
                 if rc_d == 0:
                     dkv = self._parse_kv(disk_out)
-                    total_b = int(dkv.get("TotalDataCapacity") or dkv.get("TotalDiskCapacity") or 0)
-                    free_b = int(dkv.get("TotalDataAvailable") or dkv.get("AmountDataAvailable") or 0)
+                    total_raw = dkv.get("TotalDataCapacity") or dkv.get("TotalDiskCapacity")
+                    free_raw = dkv.get("TotalDataAvailable") or dkv.get("AmountDataAvailable")
+                    try:
+                        total_b = max(0, int(total_raw or 0))
+                    except (TypeError, ValueError):
+                        total_b = 0
+                    try:
+                        if free_raw is not None:
+                            free_b = max(0, int(free_raw))
+                            free_space_known = True
+                    except (TypeError, ValueError):
+                        free_b = 0
+                        free_space_known = False
 
                 rc_b, batt_out, _ = _run_cmd(
                     ["ideviceinfo", "-u", udid, "-q", "com.apple.mobile.battery"],
@@ -230,13 +254,13 @@ class AppleDeviceManager:
                     batt_full = bkv.get("FullyCharged", "").lower() == "true"
                     ext_power = bkv.get("ExternalConnected", "").lower() == "true"
 
-            apps = self.list_ios_sharing_apps(udid) if paired else []
-            self.db.get_or_create_device_profile(udid, name, "ios_modern", model, ios_ver)
+            apps = self.list_ios_sharing_apps(udid) if paired and device_class == "ios_modern" else []
+            self.db.get_or_create_device_profile(udid, name, device_class, model, ios_ver)
             found.append(
                 AppleDevice(
                     udid=udid,
                     name=name,
-                    device_class="ios_modern",
+                    device_class=device_class,
                     model_name=model,
                     product_version=ios_ver,
                     battery_percent=batt,
@@ -246,6 +270,7 @@ class AppleDeviceManager:
                     total_bytes=total_b,
                     free_bytes=free_b,
                     paired=paired,
+                    storage_available_known=free_space_known,
                     installed_media_apps=apps,
                 )
             )
@@ -291,6 +316,7 @@ class AppleDeviceManager:
                             total_bytes=stat.total,
                             free_bytes=stat.free,
                             paired=True,
+                            storage_available_known=True,
                             mount_point=str(mp),
                         )
                     )
@@ -389,6 +415,7 @@ class AppleDeviceManager:
         if profile["sync_podcasts"]:
             pod_mode = profile["sync_podcasts_mode"]
             sel_pods = set(json.loads(profile.get("selected_podcasts_json") or "[]"))
+            pod_selection_mode = str(profile.get("podcast_selection_mode") or "all")
 
             if pod_mode.startswith("global_last_"):
                 # Die N neuesten Episoden über ALLE (bzw. ausgewählten) Podcasts hinweg
@@ -397,7 +424,7 @@ class AppleDeviceManager:
                 except ValueError:
                     global_n = 10
                 all_dl_eps = self.db.list_episodes(only_downloaded=True)
-                if sel_pods:
+                if pod_selection_mode == "selected":
                     all_dl_eps = [e for e in all_dl_eps if int(e["podcast_id"]) in sel_pods]
                 if profile.get("remove_played_podcasts_on_sync"):
                     all_dl_eps = [e for e in all_dl_eps if not e.get("played")]
@@ -406,7 +433,7 @@ class AppleDeviceManager:
                 all_pods = self.db.list_podcasts()
                 for pod in all_pods:
                     pid = int(pod["id"])
-                    if sel_pods and pid not in sel_pods:
+                    if pod_selection_mode == "selected" and pid not in sel_pods:
                         continue
                     pod_eps = self.db.list_episodes(podcast_id=pid, only_downloaded=True)
                     if pod_mode == "unplayed":
@@ -441,6 +468,20 @@ class AppleDeviceManager:
         device: AppleDevice,
         progress_cb: Optional[Callable[[int, int, str], None]] = None,
     ) -> dict[str, Any]:
+        # Die erste iPod-touch-Generation benötigt eine historische iTunesDB-/Firmware-
+        # Kombination, die hier weder erkannt noch auf Hardware validiert ist. Fail closed:
+        # keinesfalls den modernen AFC-/App-Container-Pfad dafür verwenden.
+        if device.device_class == "ios_legacy":
+            message = tr("dev.legacy_sync_blocked")
+            self.db.record_sync_log(device.udid, device.name, "error", 0, 0, message)
+            raise RuntimeError(message)
+        if device.device_class == "ios_unknown":
+            message = tr("dev.unknown_sync_blocked")
+            self.db.record_sync_log(device.udid, device.name, "error", 0, 0, message)
+            raise RuntimeError(message)
+        if device.device_class not in ("ios_modern", "ipod_classic"):
+            raise RuntimeError(f"Unbekannte Geräteklasse: {device.device_class}")
+
         # Vor der Planberechnung: Profil laden, damit 2-Wege-Status-Sync ZUERST rückwärts ausgeführt werden kann!
         with self.db._connect() as conn:
             row = conn.execute("SELECT * FROM device_profiles WHERE udid = ?", (device.udid,)).fetchone()

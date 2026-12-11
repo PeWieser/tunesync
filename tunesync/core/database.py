@@ -121,6 +121,23 @@ class Database:
                     UNIQUE(podcast_id, guid)
                 );
 
+                CREATE TABLE IF NOT EXISTS podcast_stations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    only_unplayed INTEGER NOT NULL DEFAULT 0,
+                    max_episodes INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS podcast_station_members (
+                    station_id INTEGER NOT NULL REFERENCES podcast_stations(id) ON DELETE CASCADE,
+                    podcast_id INTEGER NOT NULL REFERENCES podcasts(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (station_id, podcast_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_station_members_podcast
+                    ON podcast_station_members(podcast_id, station_id);
+
                 CREATE TABLE IF NOT EXISTS device_profiles (
                     udid TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -134,7 +151,8 @@ class Database:
                     selected_playlists_json TEXT DEFAULT '[]',
                     sync_podcasts INTEGER DEFAULT 1,
                     sync_podcasts_mode TEXT DEFAULT 'unplayed', -- all_downloaded, unplayed, last_3, last_5
-                    selected_podcasts_json TEXT DEFAULT '[]',   -- leer = alle abonnierten Podcasts
+                    selected_podcasts_json TEXT DEFAULT '[]',
+                    podcast_selection_mode TEXT NOT NULL DEFAULT 'all', -- all oder selected; selected + leere Liste = keine Sendungen
                     remove_played_podcasts_on_sync INTEGER DEFAULT 1,
                     last_sync_at TEXT DEFAULT NULL
                 );
@@ -159,6 +177,19 @@ class Database:
                     synced_at TEXT NOT NULL,
                     PRIMARY KEY (udid, item_type, item_id)
                 );
+
+                CREATE INDEX IF NOT EXISTS idx_tracks_kind_sort
+                    ON tracks(media_kind, artist COLLATE NOCASE, album COLLATE NOCASE, track_number, title COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_tracks_kind_checked_sort
+                    ON tracks(media_kind, checked, artist COLLATE NOCASE, album COLLATE NOCASE, track_number, title COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_playlist_tracks_track
+                    ON playlist_tracks(track_id);
+                CREATE INDEX IF NOT EXISTS idx_episodes_published
+                    ON podcast_episodes(pub_timestamp DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_episodes_podcast_published
+                    ON podcast_episodes(podcast_id, pub_timestamp DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_episodes_podcast_unplayed_published
+                    ON podcast_episodes(podcast_id, played, pub_timestamp DESC, id DESC);
                 """
             )
             # Standard-Einstellungen initialisieren
@@ -166,7 +197,6 @@ class Database:
                 "ui_language": "de",
                 "api_key_tmdb": "",
                 "api_key_audiodb": "2",
-                "api_key_acoustid": "",
                 "api_key_googlebooks": "",
                 "podcast_download_dir": str(default_podcast_dir()),
                 "podcast_check_interval_min": "30",
@@ -201,6 +231,26 @@ class Database:
                 conn.execute("ALTER TABLE tracks ADD COLUMN episode_id TEXT DEFAULT ''")
 
             dev_cols = {r["name"] for r in conn.execute("PRAGMA table_info(device_profiles)").fetchall()}
+            if "podcast_selection_mode" not in dev_cols:
+                conn.execute(
+                    "ALTER TABLE device_profiles ADD COLUMN podcast_selection_mode TEXT NOT NULL DEFAULT 'all'"
+                )
+                # Alte Profile interpretierten eine nichtleere Auswahl als explizite Sendungsauswahl;
+                # diese Semantik beim Upgrade bewahren. Eine leere Liste bleibt „alle“.
+                if "selected_podcasts_json" in dev_cols:
+                    rows = conn.execute(
+                        "SELECT udid, selected_podcasts_json FROM device_profiles"
+                    ).fetchall()
+                    for row in rows:
+                        try:
+                            selected = json.loads(row["selected_podcasts_json"] or "[]")
+                        except (TypeError, ValueError):
+                            selected = []
+                        if isinstance(selected, list) and selected:
+                            conn.execute(
+                                "UPDATE device_profiles SET podcast_selection_mode = 'selected' WHERE udid = ?",
+                                (row["udid"],),
+                            )
             if "two_way_status_sync" not in dev_cols:
                 conn.execute("ALTER TABLE device_profiles ADD COLUMN two_way_status_sync INTEGER DEFAULT 1")
             if "transcode_for_device" not in dev_cols:
@@ -365,6 +415,42 @@ class Database:
         with self._connect() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
+    def get_library_storage_totals(self) -> dict[str, int]:
+        """Gibt Mediengrößen aggregiert zurück, ohne vollständige Track-/Episodenlisten zu laden."""
+        totals = {"music": 0, "video": 0, "audiobook": 0, "podcasts": 0}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT media_kind, COALESCE(SUM(file_size), 0) AS total_bytes FROM tracks GROUP BY media_kind"
+            ).fetchall()
+            for row in rows:
+                kind = str(row["media_kind"] or "")
+                if kind in totals:
+                    totals[kind] = int(row["total_bytes"] or 0)
+            row = conn.execute(
+                "SELECT COALESCE(SUM(file_size), 0) AS total_bytes FROM podcast_episodes"
+            ).fetchone()
+            totals["podcasts"] = int(row["total_bytes"] or 0)
+        return totals
+
+    def list_latest_episodes_by_podcast(self, only_unplayed: bool = False) -> dict[int, dict[str, Any]]:
+        """Liefert je Podcast genau die neueste Episode in einer Abfrage statt N Einzelabfragen."""
+        unplayed_clause = " AND e2.played = 0" if only_unplayed else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT e.*, p.title AS podcast_title, p.author AS podcast_author
+                FROM podcasts p
+                JOIN podcast_episodes e ON e.id = (
+                    SELECT e2.id
+                    FROM podcast_episodes e2
+                    WHERE e2.podcast_id = p.id{unplayed_clause}
+                    ORDER BY e2.pub_timestamp DESC, e2.id DESC
+                    LIMIT 1
+                )
+                """
+            ).fetchall()
+            return {int(row["podcast_id"]): dict(row) for row in rows}
+
     def set_podcast_local_artwork(self, podcast_id: int, local_img_path: str) -> None:
         with self._connect() as conn:
             conn.execute("UPDATE podcasts SET artwork_local = ? WHERE id = ?", (local_img_path, podcast_id))
@@ -467,7 +553,12 @@ class Database:
             row = conn.execute("SELECT * FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
             return dict(row) if row else None
 
-    def evaluate_smart_playlist(self, playlist_or_spec: int | dict[str, Any], search: str = "") -> list[dict[str, Any]]:
+    def evaluate_smart_playlist(
+        self,
+        playlist_or_spec: int | dict[str, Any],
+        search: str = "",
+        _candidate_tracks: Optional[list[dict[str, Any]]] = None,
+    ) -> list[dict[str, Any]]:
         """Wertet eine Intelligente Wiedergabeliste (ID oder Regel-Dict) dynamisch gegen alle Tracks aus."""
         if isinstance(playlist_or_spec, dict):
             spec = playlist_or_spec
@@ -483,7 +574,18 @@ class Database:
         sort_by = spec.get("sort_by", "recently_added")
         only_chk = bool(spec.get("only_checked", False))
 
-        candidates = self.list_tracks(search=search, only_checked=only_chk)
+        if _candidate_tracks is None:
+            candidates = self.list_tracks(search=search, only_checked=only_chk)
+        else:
+            candidates = _candidate_tracks
+            if only_chk:
+                candidates = [t for t in candidates if t.get("checked")]
+            if search.strip():
+                needle = search.strip().lower()
+                candidates = [
+                    t for t in candidates
+                    if any(needle in str(t.get(key) or "").lower() for key in ("title", "artist", "album", "genre"))
+                ]
 
         def _check_rule(t: dict[str, Any], r: dict[str, Any]) -> bool:
             field = r.get("field", "genre")
@@ -570,9 +672,19 @@ class Database:
                 """
             ).fetchall()
             result = [dict(r) for r in rows]
-        for item in result:
-            if item.get("is_smart"):
-                item["track_count"] = len(self.evaluate_smart_playlist(int(item["id"])))
+        smart_items = [item for item in result if item.get("is_smart")]
+        if smart_items:
+            # Smart-Listen teilen einen einzigen Track-Snapshot; zuvor wurde die Mediathek je Liste
+            # erneut vollständig aus SQLite geladen, was Sidebar-Aufbau mit vielen Regeln bremste.
+            candidates = self.list_tracks()
+            for item in smart_items:
+                try:
+                    spec = json.loads(item.get("smart_rules_json") or "{}")
+                except (TypeError, ValueError):
+                    spec = {}
+                item["track_count"] = len(
+                    self.evaluate_smart_playlist(spec, _candidate_tracks=candidates)
+                )
         return result
 
     def delete_playlist(self, playlist_id: int) -> None:
@@ -677,6 +789,116 @@ class Database:
             row = conn.execute("SELECT * FROM podcasts WHERE id = ?", (podcast_id,)).fetchone()
             return dict(row) if row else None
 
+    # ---------------- Podcast-Stationen (dynamische Sendungsgruppen) ----------------
+    def create_podcast_station(
+        self,
+        name: str,
+        podcast_ids: list[int],
+        only_unplayed: bool = False,
+        max_episodes: int = 0,
+    ) -> int:
+        clean_name = name.strip() or "Podcast Station"
+        unique_ids = list(dict.fromkeys(int(pid) for pid in podcast_ids))
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO podcast_stations (name, only_unplayed, max_episodes, created_at) VALUES (?, ?, ?, ?) RETURNING id",
+                (clean_name, 1 if only_unplayed else 0, max(0, int(max_episodes)), self.now_iso()),
+            )
+            station_id = int(cur.fetchone()["id"])
+            conn.executemany(
+                "INSERT OR IGNORE INTO podcast_station_members (station_id, podcast_id, position) VALUES (?, ?, ?)",
+                [(station_id, pid, pos) for pos, pid in enumerate(unique_ids)],
+            )
+            return station_id
+
+    def update_podcast_station(
+        self,
+        station_id: int,
+        name: str,
+        podcast_ids: list[int],
+        only_unplayed: bool = False,
+        max_episodes: int = 0,
+    ) -> None:
+        clean_name = name.strip() or "Podcast Station"
+        unique_ids = list(dict.fromkeys(int(pid) for pid in podcast_ids))
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE podcast_stations SET name = ?, only_unplayed = ?, max_episodes = ? WHERE id = ?",
+                (clean_name, 1 if only_unplayed else 0, max(0, int(max_episodes)), station_id),
+            )
+            conn.execute("DELETE FROM podcast_station_members WHERE station_id = ?", (station_id,))
+            conn.executemany(
+                "INSERT OR IGNORE INTO podcast_station_members (station_id, podcast_id, position) VALUES (?, ?, ?)",
+                [(station_id, pid, pos) for pos, pid in enumerate(unique_ids)],
+            )
+
+    def delete_podcast_station(self, station_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM podcast_stations WHERE id = ?", (station_id,))
+
+    def get_podcast_station(self, station_id: int) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM podcast_stations WHERE id = ?", (station_id,)).fetchone()
+            if not row:
+                return None
+            station = dict(row)
+            station["podcast_ids"] = [
+                int(item[0])
+                for item in conn.execute(
+                    "SELECT podcast_id FROM podcast_station_members WHERE station_id = ? ORDER BY position, podcast_id",
+                    (station_id,),
+                ).fetchall()
+            ]
+            return station
+
+    def list_podcast_stations(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.*,
+                    COUNT(DISTINCT m.podcast_id) AS podcast_count,
+                    COUNT(e.id) AS episode_count,
+                    COALESCE(SUM(CASE WHEN e.played = 0 THEN 1 ELSE 0 END), 0) AS unplayed_count
+                FROM podcast_stations s
+                LEFT JOIN podcast_station_members m ON m.station_id = s.id
+                LEFT JOIN podcast_episodes e ON e.podcast_id = m.podcast_id
+                GROUP BY s.id
+                ORDER BY s.name COLLATE NOCASE
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def list_station_episodes(self, station_id: int, only_unplayed: bool = False, search: str = "") -> list[dict[str, Any]]:
+        station = self.get_podcast_station(station_id)
+        if not station:
+            return []
+        where = ["m.station_id = ?"]
+        params: list[Any] = [station_id]
+        if only_unplayed or station.get("only_unplayed"):
+            where.append("e.played = 0")
+        if search.strip():
+            pattern = f"%{search.strip()}%"
+            where.append("(e.title LIKE ? OR p.title LIKE ? OR e.description LIKE ?)")
+            params.extend([pattern, pattern, pattern])
+        limit_clause = ""
+        if int(station.get("max_episodes") or 0) > 0:
+            limit_clause = " LIMIT ?"
+            params.append(int(station["max_episodes"]))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT e.*, p.title AS podcast_title, p.author AS podcast_author,
+                       p.artwork_local AS podcast_artwork
+                FROM podcast_station_members m
+                JOIN podcasts p ON p.id = m.podcast_id
+                JOIN podcast_episodes e ON e.podcast_id = p.id
+                WHERE {' AND '.join(where)}
+                ORDER BY e.pub_timestamp DESC, e.id DESC{limit_clause}
+                """,
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def upsert_episode(self, podcast_id: int, ep: dict[str, Any]) -> tuple[int, bool]:
         """Fügt eine Episode ein oder aktualisiert Metadaten. Gibt (id, is_new) zurück."""
         with self._connect() as conn:
@@ -743,7 +965,8 @@ class Database:
         search: str = "",
     ) -> list[dict[str, Any]]:
         query = """
-            SELECT e.*, p.title AS podcast_title, p.author AS podcast_author
+            SELECT e.*, p.title AS podcast_title, p.author AS podcast_author,
+                   p.artwork_local AS podcast_artwork
             FROM podcast_episodes e
             JOIN podcasts p ON p.id = e.podcast_id
         """
@@ -774,7 +997,8 @@ class Database:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT e.*, p.title AS podcast_title, p.author AS podcast_author
+                SELECT e.*, p.title AS podcast_title, p.author AS podcast_author,
+                       p.artwork_local AS podcast_artwork
                 FROM podcast_episodes e
                 JOIN podcasts p ON p.id = e.podcast_id
                 WHERE e.id = ?
@@ -835,6 +1059,10 @@ class Database:
             return dict(conn.execute("SELECT * FROM device_profiles WHERE udid = ?", (udid,)).fetchone())
 
     def save_device_profile(self, profile: dict[str, Any]) -> None:
+        selection_mode = profile.get("podcast_selection_mode")
+        if selection_mode not in ("all", "selected"):
+            # Kompatibel zu älteren Aufrufern: ohne Modus bedeutet eine nichtleere ID-Liste „ausgewählt“.
+            selection_mode = "selected" if profile.get("selected_podcasts") else "all"
         with self._connect() as conn:
             conn.execute(
                 """
@@ -851,6 +1079,7 @@ class Database:
                     sync_podcasts = ?,
                     sync_podcasts_mode = ?,
                     selected_podcasts_json = ?,
+                    podcast_selection_mode = ?,
                     remove_played_podcasts_on_sync = ?,
                     two_way_status_sync = ?,
                     transcode_for_device = ?,
@@ -870,6 +1099,7 @@ class Database:
                     1 if profile.get("sync_podcasts", True) else 0,
                     profile.get("sync_podcasts_mode", "unplayed"),
                     json.dumps(profile.get("selected_podcasts", [])),
+                    selection_mode,
                     1 if profile.get("remove_played_podcasts_on_sync", True) else 0,
                     1 if profile.get("two_way_status_sync", True) else 0,
                     1 if profile.get("transcode_for_device", False) else 0,

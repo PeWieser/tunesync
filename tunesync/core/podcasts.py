@@ -25,6 +25,11 @@ from .database import Database
 USER_AGENT = "TuneSyncLinux/1.0 (+Linux Podcast & Media Sync; compatible with iTunes Podcasts)"
 
 
+class DownloadPaused(Exception):
+    """Interner Kontrollfluss: ein pausierter Download behält seine .part-Datei."""
+
+
+
 def _parse_itunes_duration(raw: Any) -> float:
     if not raw:
         return 0.0
@@ -69,7 +74,8 @@ class PodcastEngine:
 
     @property
     def download_dir(self) -> Path:
-        p = Path(self.db.get_setting("podcast_download_dir"))
+        configured = (self.db.get_setting("podcast_download_dir", "") or "").strip()
+        p = Path(configured) if configured else (Path.home() / "Podcasts" / "TuneSync")
         p.mkdir(parents=True, exist_ok=True)
         return p
 
@@ -277,7 +283,8 @@ class PodcastEngine:
                 new_ids.append(ep_id)
 
         downloaded_now = 0
-        if auto_download and new_ids:
+        global_auto = self.db.get_setting("podcast_global_auto_download", "1") == "1"
+        if global_auto and auto_download and new_ids:
             if enqueue_downloads_cb is not None:
                 enqueue_downloads_cb(new_ids)
                 downloaded_now = len(new_ids)
@@ -295,7 +302,7 @@ class PodcastEngine:
             "title": parsed["title"],
             "total_episodes": len(sorted_eps),
             "downloaded_now": downloaded_now,
-            "queued_episode_ids": new_ids if auto_download else [],
+            "queued_episode_ids": new_ids if (global_auto and auto_download) else [],
         }
 
     # ---------------- Feed-Aktualisierung & Auto-Download ----------------
@@ -385,7 +392,15 @@ class PodcastEngine:
         self,
         episode_id: int,
         progress_cb: Optional[Callable[[int, int], None]] = None,
+        should_pause: Optional[Callable[[], bool]] = None,
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> Path:
+        """Lädt eine Episode atomar herunter und setzt HTTP-Downloads per Range fort.
+
+        Pausieren und ein vorübergehender Netzfehler behalten die partielle Datei. Ein
+        expliziter Abbruch entfernt sie, damit ein späterer Versuch sauber neu beginnt.
+        Server, die Range nicht unterstützen, werden sicher mit einem Vollabruf bedient.
+        """
         ep = self.db.get_episode(episode_id)
         if not ep:
             raise ValueError(f"Episode {episode_id} nicht gefunden.")
@@ -402,28 +417,116 @@ class PodcastEngine:
         pod_folder = self.download_dir / _safe_filename(ep["podcast_title"])
         pod_folder.mkdir(parents=True, exist_ok=True)
         dest_path = pod_folder / f"{_safe_filename(ep['title'])}_{episode_id}{ext}"
+        part_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
-        if os.path.isfile(audio_url):
-            # Lokale Feed-Quelle (z. B. für Offline-Tests)
-            data = Path(audio_url).read_bytes()
-            dest_path.write_bytes(data)
-            self.db.mark_episode_downloaded(episode_id, str(dest_path), len(data))
-            return dest_path
+        def _check_control() -> None:
+            if should_cancel and should_cancel():
+                raise InterruptedError("Download vom Nutzer abgebrochen.")
+            if should_pause and should_pause():
+                raise DownloadPaused("Download pausiert.")
 
-        with requests.get(audio_url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=30) as resp:
-            resp.raise_for_status()
-            total_bytes = int(resp.headers.get("Content-Length") or 0)
-            written = 0
-            part_path = dest_path.with_suffix(dest_path.suffix + ".part")
-            with open(part_path, "wb") as fh:
-                for chunk in resp.iter_content(chunk_size=65536):
-                    if not chunk:
-                        continue
-                    fh.write(chunk)
-                    written += len(chunk)
+        try:
+            if os.path.isfile(audio_url):
+                source = Path(audio_url)
+                offset = part_path.stat().st_size if part_path.exists() else 0
+                total_bytes = source.stat().st_size
+                if offset > total_bytes:
+                    offset = 0
+                mode = "ab" if offset else "wb"
+                with source.open("rb") as src, part_path.open(mode) as dst:
+                    src.seek(offset)
+                    written = offset
                     if progress_cb:
                         progress_cb(written, total_bytes)
-            part_path.replace(dest_path)
+                    while True:
+                        _check_control()
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                        written += len(chunk)
+                        if progress_cb:
+                            progress_cb(written, total_bytes)
+                part_path.replace(dest_path)
+                self.db.mark_episode_downloaded(episode_id, str(dest_path), dest_path.stat().st_size)
+                return dest_path
+
+            offset = part_path.stat().st_size if part_path.exists() else 0
+            headers = {"User-Agent": USER_AGENT}
+            if offset:
+                headers["Range"] = f"bytes={offset}-"
+
+            with requests.get(audio_url, headers=headers, stream=True, timeout=30) as resp:
+                status_code = int(getattr(resp, "status_code", 200) or 200)
+                content_range = str(resp.headers.get("Content-Range") or "")
+
+                # A completed .part can remain after a crash immediately before rename.
+                if status_code == 416 and offset:
+                    unsatisfied_total = 0
+                    if content_range.startswith("bytes */"):
+                        try:
+                            unsatisfied_total = int(content_range.rsplit("/", 1)[1])
+                        except ValueError:
+                            unsatisfied_total = 0
+                    if unsatisfied_total and unsatisfied_total == offset:
+                        part_path.replace(dest_path)
+                        self.db.mark_episode_downloaded(episode_id, str(dest_path), dest_path.stat().st_size)
+                        return dest_path
+
+                resp.raise_for_status()
+                append_mode = False
+                range_total = 0
+                if status_code == 206:
+                    # RFC 7233: Content-Range must identify the requested starting byte.
+                    try:
+                        unit, span = content_range.split(" ", 1)
+                        start_end, total_text = span.split("/", 1)
+                        range_start = int(start_end.split("-", 1)[0])
+                        range_total = 0 if total_text == "*" else int(total_text)
+                        append_mode = bool(unit.lower() == "bytes" and offset and range_start == offset)
+                    except (ValueError, IndexError):
+                        append_mode = False
+                if status_code == 206 and offset and not append_mode:
+                    raise IOError("Server lieferte einen ungültigen Content-Range; partielle Datei bleibt erhalten.")
+                if not append_mode:
+                    offset = 0
+
+                try:
+                    content_length = int(resp.headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    content_length = 0
+                total_bytes = range_total or (offset + content_length if content_length > 0 else 0)
+
+                mode = "ab" if append_mode else "wb"
+                written = offset
+                with part_path.open(mode) as fh:
+                    if progress_cb:
+                        progress_cb(written, total_bytes)
+                    for chunk in resp.iter_content(chunk_size=65536):
+                        _check_control()
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        written += len(chunk)
+                        if progress_cb:
+                            progress_cb(written, total_bytes)
+
+                if total_bytes > 0 and written < total_bytes:
+                    raise IOError(f"Download unvollständig: {written} von {total_bytes} Bytes empfangen.")
+                part_path.replace(dest_path)
+        except DownloadPaused:
+            # Behalten, damit Fortsetzen mit Range-Request an der letzten Chunk-Grenze startet.
+            raise
+        except InterruptedError:
+            # Nutzerabbruch ist bewusst nicht dasselbe wie Pause/Fortsetzen.
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        except Exception:
+            # Netzwerkfehler behalten valide Daten zum späteren Range-Retry.
+            raise
 
         self.db.mark_episode_downloaded(episode_id, str(dest_path), dest_path.stat().st_size)
         return dest_path

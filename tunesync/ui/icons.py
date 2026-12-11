@@ -191,6 +191,30 @@ def make_glyph_icon(kind: str, color: str = "#3a3a3c", size: int = 16) -> QIcon:
         p.drawLine(QPointF(s * 0.18, s * 0.82), QPointF(s * 0.18, s * 0.56))
         p.drawLine(QPointF(s * 0.18, s * 0.82), QPointF(s * 0.46, s * 0.54))
 
+    elif kind == "shuffle":
+        p.drawLine(QPointF(s * 0.20, s * 0.25), QPointF(s * 0.80, s * 0.75))
+        p.drawLine(QPointF(s * 0.20, s * 0.75), QPointF(s * 0.52, s * 0.48))
+        p.drawLine(QPointF(s * 0.60, s * 0.40), QPointF(s * 0.80, s * 0.25))
+        p.drawLine(QPointF(s * 0.66, s * 0.25), QPointF(s * 0.80, s * 0.25))
+        p.drawLine(QPointF(s * 0.80, s * 0.25), QPointF(s * 0.80, s * 0.39))
+        p.drawLine(QPointF(s * 0.66, s * 0.75), QPointF(s * 0.80, s * 0.75))
+        p.drawLine(QPointF(s * 0.80, s * 0.61), QPointF(s * 0.80, s * 0.75))
+
+    elif kind in ("repeat", "repeat_one"):
+        p.drawArc(QRectF(s * 0.18, s * 0.22, s * 0.64, s * 0.56), 25 * 16, 150 * 16)
+        p.drawArc(QRectF(s * 0.18, s * 0.22, s * 0.64, s * 0.56), 205 * 16, 150 * 16)
+        p.drawLine(QPointF(s * 0.72, s * 0.20), QPointF(s * 0.82, s * 0.35))
+        p.drawLine(QPointF(s * 0.65, s * 0.34), QPointF(s * 0.82, s * 0.35))
+        p.drawLine(QPointF(s * 0.28, s * 0.80), QPointF(s * 0.18, s * 0.65))
+        p.drawLine(QPointF(s * 0.35, s * 0.66), QPointF(s * 0.18, s * 0.65))
+        if kind == "repeat_one":
+            f = p.font()
+            f.setBold(True)
+            f.setPixelSize(max(7, int(size * 0.45)))
+            p.setFont(f)
+            p.setPen(col)
+            p.drawText(QRectF(s * 0.31, s * 0.30, s * 0.38, s * 0.40), Qt.AlignmentFlag.AlignCenter, "1")
+
     elif kind == "download":
         p.drawLine(QPointF(s * 0.50, s * 0.18), QPointF(s * 0.50, s * 0.64))
         p.drawLine(QPointF(s * 0.32, s * 0.48), QPointF(s * 0.50, s * 0.66))
@@ -373,8 +397,39 @@ def make_rating_icon(rating: int, max_stars: int = 5, width: int = 56, height: i
     return QIcon(pix)
 
 
-def make_device_hero_pixmap(device_class: str, size: int = 44) -> QPixmap:
-    """Zeichnet eine reduzierte Vektor-Gerätegrafik für den Geräte-Header."""
+_DYNAMIC_ISLAND_IPHONE_TYPES = {
+    "iphone15,2", "iphone15,3", "iphone15,4", "iphone15,5",
+    "iphone16,1", "iphone16,2", "iphone17,1", "iphone17,2", "iphone17,3", "iphone17,4",
+}
+_HOME_BUTTON_IPHONE_TYPES = {"iphone10,1", "iphone10,2", "iphone10,4", "iphone10,5", "iphone12,8", "iphone14,6"}
+
+
+def _device_illustration_variant(device_class: str, model_name: str = "") -> str:
+    """Mappt Apple-ProductType auf eine vorsichtige, passende Frontansicht."""
+    model = "".join(model_name.casefold().split())
+    if device_class == "ipod_classic":
+        return "ipod_classic"
+    if device_class == "ios_legacy" or model == "ipod1,1":
+        return "ipod_touch_1g"
+    if model.startswith("ipad"):
+        return "ipad"
+    if model.startswith("ipod"):
+        return "ipod_touch"
+    if model in _DYNAMIC_ISLAND_IPHONE_TYPES:
+        return "iphone_dynamic_island"
+    if model.startswith("iphone"):
+        generation = model[len("iphone"):].split(",", 1)[0]
+        if model in _HOME_BUTTON_IPHONE_TYPES or (generation.isdigit() and int(generation) <= 9):
+            return "iphone_home"
+        if generation.isdigit():
+            return "iphone_notch"
+    if device_class == "ios_unknown":
+        return "ios_unknown"
+    return "iphone_generic"
+
+
+def make_device_hero_pixmap(device_class: str, size: int = 44, model_name: str = "") -> QPixmap:
+    """Zeichnet ein kleines, zur erkannten Gerätefamilie passendes Piktogramm."""
     pix, p = _new_canvas(size)
     s = float(size)
     p.setBrush(QColor("#f2f3f7"))
@@ -383,37 +438,75 @@ def make_device_hero_pixmap(device_class: str, size: int = 44) -> QPixmap:
 
     pen = QPen(
         QColor("#1d1d1f"),
-        1.8,
+        max(1.0, s * 0.055),
         Qt.PenStyle.SolidLine,
         Qt.PenCapStyle.RoundCap,
         Qt.PenJoinStyle.RoundJoin,
     )
     p.setPen(pen)
     p.setBrush(Qt.BrushStyle.NoBrush)
-    if device_class == "ipod_classic":
+    variant = _device_illustration_variant(device_class, model_name)
+    if variant == "ipod_classic":
         p.drawRoundedRect(QRectF(s * 0.30, s * 0.16, s * 0.40, s * 0.68), 4, 4)
         p.drawRect(QRectF(s * 0.35, s * 0.22, s * 0.30, s * 0.20))
         p.drawEllipse(QRectF(s * 0.39, s * 0.50, s * 0.22, s * 0.22))
+    elif variant in {"ipod_touch_1g", "ipod_touch"}:
+        p.drawRoundedRect(QRectF(s * 0.32, s * 0.13, s * 0.36, s * 0.74), 4, 4)
+        p.drawRoundedRect(QRectF(s * 0.36, s * 0.20, s * 0.28, s * 0.48), 1, 1)
+        p.drawEllipse(QRectF(s * 0.46, s * 0.73, s * 0.08, s * 0.08))
+    elif variant == "ipad":
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.25, s * 0.68, s * 0.50), 5, 5)
+        p.drawRect(QRectF(s * 0.23, s * 0.31, s * 0.54, s * 0.38))
     else:
-        p.drawRoundedRect(QRectF(s * 0.31, s * 0.15, s * 0.38, s * 0.70), 4.5, 4.5)
-        p.drawLine(QPointF(s * 0.44, s * 0.22), QPointF(s * 0.56, s * 0.22))
+        p.drawRoundedRect(QRectF(s * 0.31, s * 0.13, s * 0.38, s * 0.74), 4.5, 4.5)
+        p.drawLine(QPointF(s * 0.44, s * 0.21), QPointF(s * 0.56, s * 0.21))
     p.end()
     return pix
 
 
-def make_itunes_device_illustration(device_class: str, width: int = 86, height: int = 136) -> QPixmap:
-    """Zeichnet eine detaillierte, realistische iPhone-/iPod-Illustration wie in der originalen iTunes-Geräteübersicht."""
+def make_itunes_device_illustration(
+    device_class: str,
+    width: int = 86,
+    height: int = 136,
+    model_name: str = "",
+) -> QPixmap:
+    """Draws a model-aware, front-facing device illustration for the device summary."""
     from PyQt6.QtGui import QLinearGradient
 
     pix = QPixmap(width, height)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    w, h = float(width), float(height)
+    variant = _device_illustration_variant(device_class, model_name)
 
-    w = float(width)
-    h = float(height)
+    def wallpaper(rect: QRectF) -> QLinearGradient:
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        gradient.setColorAt(0.0, QColor("#54b6ec"))
+        gradient.setColorAt(0.48, QColor("#4569c9"))
+        gradient.setColorAt(1.0, QColor("#222d59"))
+        return gradient
 
-    if device_class == "ipod_classic":
+    def draw_app_grid(screen: QRectF, *, columns: int = 3, rows: int = 3, classic: bool = False) -> None:
+        p.save()
+        p.setClipRect(screen.adjusted(1, 1, -1, -1))
+        icon_size = screen.width() * (0.145 if classic else 0.14)
+        step_x = screen.width() * (0.225 if classic else 0.235)
+        step_y = screen.height() * (0.20 if classic else 0.235)
+        top = screen.top() + screen.height() * (0.20 if classic else 0.25)
+        left = screen.left() + screen.width() * 0.06
+        colors = ("#47a4ec", "#f1b84b", "#58bd78", "#f06b61", "#9a78d4", "#44b7c1")
+        p.setPen(Qt.PenStyle.NoPen)
+        for row in range(rows):
+            for col in range(columns):
+                rect = QRectF(left + col * step_x, top + row * step_y, icon_size, icon_size)
+                p.setBrush(QColor(colors[(row * columns + col) % len(colors)]))
+                p.drawRoundedRect(rect, max(1.2, icon_size * 0.22), max(1.2, icon_size * 0.22))
+                p.setBrush(QColor(255, 255, 255, 115))
+                p.drawRoundedRect(rect.adjusted(icon_size * 0.28, icon_size * 0.18, -icon_size * 0.28, -icon_size * 0.48), 1, 1)
+        p.restore()
+
+    if variant == "ipod_classic":
         body = QRectF(w * 0.12, h * 0.05, w * 0.76, h * 0.90)
         grad = QLinearGradient(body.topLeft(), body.bottomRight())
         grad.setColorAt(0.0, QColor("#e9eaee"))
@@ -422,15 +515,10 @@ def make_itunes_device_illustration(device_class: str, width: int = 86, height: 
         p.setPen(QPen(QColor("#8e919a"), 1.4))
         p.setBrush(grad)
         p.drawRoundedRect(body, 11, 11)
-
-        scr = QRectF(w * 0.20, h * 0.11, w * 0.60, h * 0.31)
-        sgrad = QLinearGradient(scr.topLeft(), scr.bottomLeft())
-        sgrad.setColorAt(0.0, QColor("#2c3e58"))
-        sgrad.setColorAt(1.0, QColor("#182232"))
+        screen = QRectF(w * 0.20, h * 0.11, w * 0.60, h * 0.31)
         p.setPen(QPen(QColor("#484a52"), 1.0))
-        p.setBrush(sgrad)
-        p.drawRoundedRect(scr, 3.5, 3.5)
-
+        p.setBrush(wallpaper(screen))
+        p.drawRoundedRect(screen, 3.5, 3.5)
         wheel = QRectF(w * 0.23, h * 0.49, w * 0.54, w * 0.54)
         p.setPen(QPen(QColor("#a8abb5"), 1.1))
         p.setBrush(QColor("#fcfcfd"))
@@ -438,39 +526,87 @@ def make_itunes_device_illustration(device_class: str, width: int = 86, height: 
         center = QRectF(w * 0.40, h * 0.49 + w * 0.17, w * 0.20, w * 0.20)
         p.setBrush(grad)
         p.drawEllipse(center)
-    else:
-        # Modernes iPhone / iPad im iTunes-Summary-Stil
-        outer = QRectF(w * 0.13, h * 0.04, w * 0.74, h * 0.92)
-        frame_grad = QLinearGradient(outer.topLeft(), outer.bottomRight())
-        frame_grad.setColorAt(0.0, QColor("#43454c"))
-        frame_grad.setColorAt(1.0, QColor("#1f2024"))
-        p.setPen(QPen(QColor("#6d7079"), 1.3))
-        p.setBrush(frame_grad)
+
+    elif variant in {"ipod_touch_1g", "ipod_touch", "iphone_home"}:
+        # 1st-gen iPod touch: brushed-metal rim, black glass, no speaker/notch/island, round Home button.
+        is_ipod_touch = variant in {"ipod_touch_1g", "ipod_touch"}
+        outer = QRectF(w * 0.12, h * 0.035, w * 0.76, h * 0.93)
+        frame = QLinearGradient(outer.topLeft(), outer.bottomRight())
+        frame.setColorAt(0.0, QColor("#dfe2e7") if is_ipod_touch else QColor("#45474e"))
+        frame.setColorAt(0.52, QColor("#969ba4") if is_ipod_touch else QColor("#292b30"))
+        frame.setColorAt(1.0, QColor("#c8cbd1") if is_ipod_touch else QColor("#17191d"))
+        p.setPen(QPen(QColor("#777c85"), 1.1))
+        p.setBrush(frame)
         p.drawRoundedRect(outer, 13, 13)
-
-        screen = QRectF(w * 0.175, h * 0.072, w * 0.65, h * 0.856)
-        wall = QLinearGradient(screen.topLeft(), screen.bottomRight())
-        wall.setColorAt(0.0, QColor("#1e6fff"))
-        wall.setColorAt(0.55, QColor("#5856d6"))
-        wall.setColorAt(1.0, QColor("#141a2e"))
+        face = QRectF(w * 0.16, h * 0.06, w * 0.68, h * 0.84)
+        p.setPen(QPen(QColor("#090a0c"), 0.8))
+        p.setBrush(QColor("#111317"))
+        p.drawRoundedRect(face, 9, 9)
+        screen = QRectF(w * 0.195, h * 0.105, w * 0.61, h * 0.64)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(wall)
+        p.setBrush(wallpaper(screen))
+        p.drawRoundedRect(screen, 2.5, 2.5)
+        draw_app_grid(screen, columns=4, rows=3, classic=True)
+        dock = QRectF(screen.left(), screen.bottom() - h * 0.09, screen.width(), h * 0.075)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(24, 35, 57, 155))
+        p.drawRoundedRect(dock, 2.5, 2.5)
+        dock_size = min(dock.height() * 0.62, dock.width() * 0.13)
+        p.setBrush(QColor("#64b579"))
+        for index in range(4):
+            x = dock.left() + dock.width() * 0.08 + index * dock.width() * 0.225
+            p.drawRoundedRect(QRectF(x, dock.center().y() - dock_size / 2, dock_size, dock_size), 1.3, 1.3)
+        if variant == "iphone_home":
+            p.setBrush(QColor("#090a0c"))
+            p.drawRoundedRect(QRectF(w * 0.42, h * 0.075, w * 0.16, h * 0.012), 1.5, 1.5)
+        elif variant == "ipod_touch":
+            # Later iPod touch models have a small front camera; the 1G does not.
+            p.setBrush(QColor("#25282d"))
+            p.drawEllipse(QRectF(w * 0.49, h * 0.075, w * 0.025, w * 0.025))
+        home = QRectF(w * 0.415, h * 0.805, w * 0.17, w * 0.17)
+        p.setPen(QPen(QColor("#c6c9cf"), 1.0) if is_ipod_touch else QPen(QColor("#73767d"), 1.0))
+        p.setBrush(QColor("#202227"))
+        p.drawEllipse(home)
+
+    elif variant == "ipad":
+        body = QRectF(w * 0.06, h * 0.07, w * 0.88, h * 0.86)
+        p.setPen(QPen(QColor("#777c85"), 1.2))
+        p.setBrush(QColor("#26282d"))
+        p.drawRoundedRect(body, 11, 11)
+        screen = QRectF(w * 0.12, h * 0.13, w * 0.76, h * 0.74)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(wallpaper(screen))
+        p.drawRoundedRect(screen, 5, 5)
+        draw_app_grid(screen, columns=4, rows=4)
+        p.setBrush(QColor("#15171a"))
+        p.drawEllipse(QRectF(w * 0.48, h * 0.095, w * 0.04, w * 0.04))
+
+    else:
+        # Only product types known to have Dynamic Island get that cutout; unknown devices stay neutral.
+        outer = QRectF(w * 0.13, h * 0.04, w * 0.74, h * 0.92)
+        frame = QLinearGradient(outer.topLeft(), outer.bottomRight())
+        frame.setColorAt(0.0, QColor("#43454c"))
+        frame.setColorAt(1.0, QColor("#1f2024"))
+        p.setPen(QPen(QColor("#6d7079"), 1.3))
+        p.setBrush(frame)
+        p.drawRoundedRect(outer, 13, 13)
+        screen = QRectF(w * 0.175, h * 0.072, w * 0.65, h * 0.856)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(wallpaper(screen))
         p.drawRoundedRect(screen, 10, 10)
-
-        # Dynamic Island
-        island = QRectF(w * 0.37, h * 0.095, w * 0.26, h * 0.032)
-        p.setBrush(QColor("#0b0c0f"))
-        p.drawRoundedRect(island, 2.5, 2.5)
-
-        # Dezente App-Kacheln auf dem Homescreen
-        p.setBrush(QColor(255, 255, 255, 58))
-        for row_i in range(3):
-            for col_i in range(3):
-                rx = w * 0.235 + col_i * (w * 0.19)
-                ry = h * 0.19 + row_i * (h * 0.125)
-                p.drawRoundedRect(QRectF(rx, ry, w * 0.135, w * 0.135), 3, 3)
-
-        # Home-Indikator unten
+        draw_app_grid(screen)
+        if variant == "iphone_dynamic_island":
+            island = QRectF(w * 0.37, h * 0.095, w * 0.26, h * 0.032)
+            p.setBrush(QColor("#0b0c0f"))
+            p.drawRoundedRect(island, 2.5, 2.5)
+        elif variant == "iphone_notch":
+            notch = QRectF(w * 0.34, h * 0.072, w * 0.32, h * 0.052)
+            p.setBrush(QColor("#0b0c0f"))
+            p.drawRoundedRect(notch, 4, 4)
+        else:
+            speaker = QRectF(w * 0.43, h * 0.088, w * 0.14, h * 0.012)
+            p.setBrush(QColor("#0b0c0f"))
+            p.drawRoundedRect(speaker, 1.5, 1.5)
         p.setBrush(QColor(255, 255, 255, 165))
         p.drawRoundedRect(QRectF(w * 0.36, h * 0.895, w * 0.28, 2.2), 1.1, 1.1)
 

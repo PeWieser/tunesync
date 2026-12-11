@@ -22,6 +22,23 @@ def _qt_available() -> bool:
 
 requires_qt = pytest.mark.skipif(not _qt_available(), reason="PyQt6 bzw. Qt-Bibliotheken nicht verfügbar")
 
+
+def _wait_for_device_scan(app, window, timeout: float = 5.0) -> None:
+    """Pump Qt events until the asynchronous startup/device scan has delivered its result."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        worker = window._device_scan_worker
+        scan_released = worker is None
+        has_demo_device = bool(window._devices_by_udid) if window.enable_demo_device else True
+        if scan_released and has_demo_device:
+            return
+        time.sleep(0.01)
+    raise AssertionError("Timed out waiting for the asynchronous device scan")
+
+
 from tunesync.core.apple_sync import AppleDevice, AppleDeviceManager
 from tunesync.core.database import Database
 from tunesync.core.library import MediaLibraryManager
@@ -95,6 +112,141 @@ def test_podcast_subscribe_autodownload_and_retention(tmp_path: Path) -> None:
     assert eps_after[0]["guid"] == "ep-2"
 
 
+def test_global_auto_download_preference_gates_subscribe_and_refresh(tmp_path: Path) -> None:
+    db = Database(tmp_path / "global-auto-download.db")
+    db.set_setting("podcast_global_auto_download", "0")
+    engine = PodcastEngine(db, download_root=tmp_path / "podcasts")
+    episode_a = tmp_path / "auto-a.mp3"
+    episode_b = tmp_path / "auto-b.mp3"
+    episode_a.write_bytes(b"episode-a")
+    episode_b.write_bytes(b"episode-b")
+    feed = tmp_path / "global-auto.xml"
+
+    def write_feed(include_second: bool) -> None:
+        second = (
+            f"<item><guid>b</guid><title>Episode B</title><pubDate>Tue, 08 Dec 2026 10:00:00 GMT</pubDate>"
+            f"<enclosure url='{episode_b}' length='9' type='audio/mpeg'/></item>"
+            if include_second else ""
+        )
+        feed.write_text(
+            f"<?xml version='1.0'?><rss version='2.0'><channel><title>Global Auto</title>"
+            f"<item><guid>a</guid><title>Episode A</title><pubDate>Mon, 07 Dec 2026 10:00:00 GMT</pubDate>"
+            f"<enclosure url='{episode_a}' length='9' type='audio/mpeg'/></item>{second}</channel></rss>",
+            encoding="utf-8",
+        )
+
+    queued: list[int] = []
+    write_feed(False)
+    subscribed = engine.subscribe(
+        str(feed),
+        auto_download=True,
+        download_latest_count=1,
+        enqueue_downloads_cb=lambda ids: queued.extend(ids),
+    )
+    assert subscribed["queued_episode_ids"] == []
+    assert queued == []
+    assert db.list_episodes(podcast_id=subscribed["podcast_id"], only_downloaded=True) == []
+
+    db.set_setting("podcast_global_auto_download", "1")
+    write_feed(True)
+    refreshed = engine.refresh_podcast(
+        subscribed["podcast_id"], enqueue_downloads_cb=lambda ids: queued.extend(ids)
+    )
+    assert refreshed["new_episodes"] == 1
+    assert refreshed["queued_episode_ids"] == queued
+    assert len(queued) == 1
+
+
+@requires_qt
+def test_settings_dialog_saves_preferences_and_api_keys(tmp_path: Path) -> None:
+    from tunesync.core.i18n import set_language
+    from tunesync.ui.settings_dialog import SettingsDialog
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db = Database(tmp_path / "settings-dialog.db")
+    dialog = SettingsDialog(db)
+    assert dialog.tabs.count() == 5
+    dialog.auto_sync_chk.setChecked(False)
+    dialog.tray_chk.setChecked(False)
+    dialog.volume_spin.setValue(42)
+    dialog.skip_back_spin.setValue(9)
+    dialog.skip_forward_spin.setValue(51)
+    dialog.concurrent_spin.setValue(4)
+    dialog.download_dir_edit.setText(str(tmp_path / "custom-podcasts"))
+    dialog.podcast_interval_spin.setValue(25)
+    dialog.global_auto_download_chk.setChecked(False)
+    dialog.tmdb_edit.setText("tmdb-test-token")
+    dialog.audiodb_edit.setText("audiodb-test-key")
+    dialog.gbooks_edit.setText("books-test-key")
+    dialog._save()
+
+    assert db.get_setting("auto_sync_devices") == "0"
+    assert db.get_setting("close_to_tray") == "0"
+    assert db.get_setting("playback_volume") == "42"
+    assert db.get_setting("skip_back_seconds") == "9"
+    assert db.get_setting("skip_forward_seconds") == "51"
+    assert db.get_setting("download_max_concurrent") == "4"
+    assert db.get_setting("podcast_download_dir") == str(tmp_path / "custom-podcasts")
+    assert db.get_setting("podcast_check_interval_min") == "25"
+    assert db.get_setting("podcast_global_auto_download") == "0"
+    assert db.get_setting("api_key_tmdb") == "tmdb-test-token"
+    assert db.get_setting("api_key_audiodb") == "audiodb-test-key"
+    assert db.get_setting("api_key_googlebooks") == "books-test-key"
+    dialog.close()
+
+
+@requires_qt
+def test_main_window_applies_saved_settings_at_runtime(tmp_path: Path, monkeypatch) -> None:
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.i18n import set_language
+    from tunesync.ui import main_window as main_window_module
+
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db = Database(tmp_path / "runtime-settings.db")
+    db.set_setting("close_to_tray", "0")
+    window = main_window_module.TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, window)
+
+    class _Signal:
+        def connect(self, _callback) -> None:
+            pass
+
+    class _AcceptedSettings:
+        def __init__(self, _db, parent=None) -> None:
+            self.language_changed = _Signal()
+
+        def exec(self) -> int:
+            db.set_setting("playback_volume", "48")
+            db.set_setting("skip_back_seconds", "8")
+            db.set_setting("skip_forward_seconds", "44")
+            db.set_setting("download_max_concurrent", "5")
+            db.set_setting("podcast_check_interval_min", "17")
+            db.set_setting("podcast_download_dir", str(tmp_path / "runtime-downloads"))
+            return 1
+
+    monkeypatch.setattr(main_window_module, "SettingsDialog", _AcceptedSettings)
+    window.open_settings_dialog()
+
+    assert window.download_mgr.max_concurrent == 5
+    assert window._podcast_timer.interval() == 17 * 60 * 1000
+    assert window.vol_slider.value() == 48
+    assert window.player._volume == 48
+    assert window.skip_back_btn.toolTip() == "8 s zurück"
+    assert window.skip_fwd_btn.toolTip() == "44 s vor"
+    assert window.podcast_engine.download_dir == tmp_path / "runtime-downloads"
+
+    skipped: list[float] = []
+    window.player.skip_relative = skipped.append
+    window._skip_backward()
+    window._skip_forward()
+    assert skipped == [-8.0, 44.0]
+    window._force_quit = True
+    window.close()
+
+
 def test_apple_device_sync_music_playlists_and_podcasts(tmp_path: Path) -> None:
     db = Database(tmp_path / "sync.db")
     lib = MediaLibraryManager(db)
@@ -162,6 +314,7 @@ def test_gui_renders_offscreen(tmp_path: Path) -> None:
     win = TuneSyncMainWindow(db=db, enable_demo_device=True)
     win.show()
     app.processEvents()
+    _wait_for_device_scan(app, win)
     assert win.windowTitle().startswith("TuneSync")
 
     # Cover-Grid Ansichten umschalten
@@ -266,6 +419,558 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
     assert len(plan["episodes"]) == 10
     res = sync_mgr.sync_device(dev_chg)
     assert res["copied"] == 10
+
+
+def test_paused_http_podcast_download_resumes_from_range(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import tunesync.core.podcasts as podcasts_module
+
+    db = Database(tmp_path / "range-resume.db")
+    podcast_id = db.upsert_podcast({"feed_url": "https://example.org/range.xml", "title": "Range Cast"})
+    episode_id, _ = db.upsert_episode(
+        podcast_id,
+        {"guid": "range-episode", "title": "Range Episode", "audio_url": "https://example.org/audio.mp3"},
+    )
+    calls: list[dict] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, headers: dict[str, str], chunks: list[bytes]):
+            self.status_code = status_code
+            self.headers = headers
+            self.chunks = chunks
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size: int):
+            assert chunk_size == 65536
+            yield from self.chunks
+
+    def fake_get(url: str, **kwargs):
+        calls.append({"url": url, **kwargs})
+        if kwargs.get("headers", {}).get("Range"):
+            return FakeResponse(
+                206,
+                {"Content-Length": "5", "Content-Range": "bytes 5-9/10"},
+                [b"world"],
+            )
+        return FakeResponse(200, {"Content-Length": "10"}, [b"hello", b"world"])
+
+    monkeypatch.setattr(podcasts_module.requests, "get", fake_get)
+    engine = PodcastEngine(db, download_root=tmp_path / "range-downloads")
+    pause = threading.Event()
+
+    def pause_after_first_chunk(done: int, _total: int) -> None:
+        if done >= 5:
+            pause.set()
+
+    with pytest.raises(podcasts_module.DownloadPaused):
+        engine.download_episode(
+            episode_id,
+            progress_cb=pause_after_first_chunk,
+            should_pause=pause.is_set,
+        )
+    part_files = list((tmp_path / "range-downloads").rglob("*.part"))
+    assert len(part_files) == 1
+    assert part_files[0].read_bytes() == b"hello"
+    assert not db.get_episode(episode_id)["downloaded"]
+
+    final_path = engine.download_episode(episode_id)
+    assert len(calls) == 2
+    assert calls[1]["headers"]["Range"] == "bytes=5-"
+    assert final_path.read_bytes() == b"helloworld"
+    assert db.get_episode(episode_id)["downloaded"] == 1
+    assert db.get_episode(episode_id)["file_size"] == 10
+
+
+def test_cancelled_podcast_download_removes_partial_file(tmp_path: Path, monkeypatch) -> None:
+    import tunesync.core.podcasts as podcasts_module
+
+    db = Database(tmp_path / "cancel-download.db")
+    podcast_id = db.upsert_podcast({"feed_url": "https://example.org/cancel.xml", "title": "Cancel Cast"})
+    episode_id, _ = db.upsert_episode(
+        podcast_id,
+        {"guid": "cancel-me", "title": "Partial Episode", "audio_url": "https://example.org/partial.mp3"},
+    )
+
+    class FakeResponse:
+        headers = {"Content-Length": "16"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 65536
+            yield b"partial-data"
+
+    monkeypatch.setattr(podcasts_module.requests, "get", lambda *_args, **_kwargs: FakeResponse())
+    engine = PodcastEngine(db, download_root=tmp_path / "partial-downloads")
+
+    def cancel(_written: int, _total: int) -> None:
+        raise InterruptedError("cancelled")
+
+    with pytest.raises(InterruptedError):
+        engine.download_episode(episode_id, progress_cb=cancel)
+    assert list((tmp_path / "partial-downloads").rglob("*.part")) == []
+    assert db.get_episode(episode_id)["downloaded"] == 0
+
+
+def test_device_profile_selection_migration_and_empty_selected_sync(tmp_path: Path) -> None:
+    import json
+    import sqlite3
+
+    db_path = tmp_path / "selection-migration.db"
+    db = Database(db_path)
+    legacy_selected = db.get_or_create_device_profile("legacy-selected", "Legacy Selected", "ios_modern")
+    legacy_all = db.get_or_create_device_profile("legacy-all", "Legacy All", "ios_modern")
+    db.save_device_profile({"udid": legacy_selected["udid"], "selected_podcasts": [17]})
+    db.save_device_profile({"udid": legacy_all["udid"], "selected_podcasts": []})
+
+    # Simuliere ein älteres Schema ohne das explizite Auswahlfeld.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("ALTER TABLE device_profiles DROP COLUMN podcast_selection_mode")
+
+    db = Database(db_path)
+    selected_profile = db.get_or_create_device_profile("legacy-selected", "Legacy Selected", "ios_modern")
+    all_profile = db.get_or_create_device_profile("legacy-all", "Legacy All", "ios_modern")
+    assert selected_profile["podcast_selection_mode"] == "selected"
+    assert json.loads(selected_profile["selected_podcasts_json"]) == [17]
+    assert all_profile["podcast_selection_mode"] == "all"
+
+    podcast_id = db.upsert_podcast({"feed_url": "https://example.org/selection.xml", "title": "Selection Cast"})
+    episode_id, _ = db.upsert_episode(
+        podcast_id,
+        {"guid": "one", "title": "Episode One", "audio_url": "https://example.org/one.mp3", "pub_timestamp": 10},
+    )
+    db.mark_episode_downloaded(episode_id, str(tmp_path / "one.mp3"), 128)
+    db.get_or_create_device_profile("empty-selection", "Empty Selection", "ios_modern")
+    base_profile = {
+        "udid": "empty-selection",
+        "sync_music": False,
+        "sync_videos": False,
+        "sync_audiobooks": False,
+        "sync_podcasts": True,
+        "sync_podcasts_mode": "all_downloaded",
+        "remove_played_podcasts_on_sync": False,
+    }
+    manager = AppleDeviceManager(db)
+
+    db.save_device_profile({**base_profile, "podcast_selection_mode": "selected", "selected_podcasts": []})
+    assert manager.build_sync_plan("empty-selection")["episodes"] == []
+    db.save_device_profile(
+        {**base_profile, "sync_podcasts_mode": "global_last_10", "podcast_selection_mode": "selected", "selected_podcasts": []}
+    )
+    assert manager.build_sync_plan("empty-selection")["episodes"] == []
+
+    db.save_device_profile({**base_profile, "podcast_selection_mode": "selected", "selected_podcasts": [podcast_id]})
+    assert len(manager.build_sync_plan("empty-selection")["episodes"]) == 1
+
+    db.save_device_profile({**base_profile, "podcast_selection_mode": "all", "selected_podcasts": []})
+    assert len(manager.build_sync_plan("empty-selection")["episodes"]) == 1
+
+
+def test_first_generation_ipod_touch_is_detected_as_legacy_and_sync_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    from tunesync.core import apple_sync as apple_sync_module
+
+    db = Database(tmp_path / "legacy-touch.db")
+    manager = AppleDeviceManager(db)
+    monkeypatch.setattr(
+        apple_sync_module,
+        "_has_cmd",
+        lambda name: name in {"idevice_id", "ideviceinfo"},
+    )
+
+    def fake_run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str, str]:
+        if cmd[0] == "idevice_id":
+            return 0, "LEGACY-TOUCH-UDID", ""
+        if cmd[0] == "idevicepair":
+            return 0, "SUCCESS", ""
+        if cmd[0] == "ideviceinfo" and "com.apple.disk_usage" in cmd:
+            return 0, "TotalDataCapacity: 8589934592\nTotalDataAvailable: 3221225472", ""
+        if cmd[0] == "ideviceinfo" and "com.apple.mobile.battery" in cmd:
+            return 1, "", "not available"
+        if cmd[0] == "ideviceinfo":
+            return 0, "DeviceName: My old iPod\nProductType: iPod1,1\nProductVersion: 3.1.3", ""
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    monkeypatch.setattr(apple_sync_module, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(
+        manager,
+        "list_ios_sharing_apps",
+        lambda _udid: pytest.fail("Legacy iPod touch must not probe modern app sharing"),
+    )
+    devices = manager._detect_ios_devices()
+    assert len(devices) == 1
+    legacy = devices[0]
+    assert legacy.device_class == "ios_legacy"
+    assert legacy.model_name == "iPod1,1"
+    assert legacy.storage_available_known is True
+    assert legacy.total_bytes == 8589934592
+    assert legacy.free_bytes == 3221225472
+
+    device_mount = tmp_path / "legacy-device"
+    device_mount.mkdir()
+    sentinel = device_mount / "keep-me.txt"
+    sentinel.write_text("unchanged", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="iPod touch"):
+        manager.sync_device(legacy)
+    assert sentinel.read_text(encoding="utf-8") == "unchanged"
+    assert db.list_sync_logs(legacy.udid)[0]["status"] == "error"
+
+    unidentified = AppleDevice(
+        udid="UNIDENTIFIED-IOS",
+        name="Unidentified device",
+        device_class="ios_unknown",
+        paired=True,
+    )
+    with pytest.raises(RuntimeError):
+        manager.sync_device(unidentified)
+    assert db.list_sync_logs(unidentified.udid)[0]["status"] == "error"
+
+
+def test_podcast_station_crud_filters_unplayed_and_limits(tmp_path: Path) -> None:
+    db = Database(tmp_path / "stations.db")
+    show_a = db.upsert_podcast({"feed_url": "https://example.org/a.xml", "title": "Show A"})
+    show_b = db.upsert_podcast({"feed_url": "https://example.org/b.xml", "title": "Show B"})
+    episodes = []
+    for podcast_id, guid, title, published in (
+        (show_a, "a1", "A old", 10),
+        (show_a, "a2", "A played", 20),
+        (show_a, "a3", "A newest", 30),
+        (show_b, "b1", "B newest", 40),
+    ):
+        episode_id, _ = db.upsert_episode(
+            podcast_id,
+            {
+                "guid": guid,
+                "title": title,
+                "audio_url": f"https://example.org/{guid}.mp3",
+                "pub_timestamp": published,
+            },
+        )
+        episodes.append(episode_id)
+    db.mark_episode_played(episodes[1], True)
+
+    station_id = db.create_podcast_station(
+        "News Mix", [show_a, show_b, show_a], only_unplayed=True, max_episodes=2
+    )
+    station = db.get_podcast_station(station_id)
+    assert station["podcast_ids"] == [show_a, show_b]
+    visible = db.list_station_episodes(station_id)
+    assert [episode["title"] for episode in visible] == ["B newest", "A newest"]
+    assert db.list_station_episodes(station_id, search="A newest")[0]["title"] == "A newest"
+
+    db.update_podcast_station(station_id, "Show A only", [show_a], only_unplayed=False, max_episodes=1)
+    assert [episode["title"] for episode in db.list_station_episodes(station_id)] == ["A newest"]
+    db.delete_podcast_station(station_id)
+    assert db.list_station_episodes(station_id) == []
+    assert db.get_podcast_station(station_id) is None
+
+
+def test_storage_aggregates_and_latest_episode_lookup(tmp_path: Path) -> None:
+    db = Database(tmp_path / "aggregate.db")
+    for kind, name, size in (("music", "song", 101), ("video", "movie", 202), ("audiobook", "book", 303)):
+        db.upsert_track({"file_path": str(tmp_path / f"{name}.media"), "title": name, "media_kind": kind, "file_size": size})
+
+    p1 = db.upsert_podcast({"feed_url": "https://example.org/first.xml", "title": "First"})
+    p2 = db.upsert_podcast({"feed_url": "https://example.org/second.xml", "title": "Second"})
+    ep_old, _ = db.upsert_episode(p1, {"guid": "old", "title": "Old", "audio_url": "https://example.org/old.mp3", "pub_timestamp": 1, "file_size": 17})
+    ep_new, _ = db.upsert_episode(p1, {"guid": "new", "title": "New", "audio_url": "https://example.org/new.mp3", "pub_timestamp": 2, "file_size": 19})
+    ep_played, _ = db.upsert_episode(p2, {"guid": "played", "title": "Played", "audio_url": "https://example.org/played.mp3", "pub_timestamp": 3, "played": 1, "file_size": 23})
+    db.mark_episode_played(ep_new, True)
+
+    totals = db.get_library_storage_totals()
+    assert totals == {"music": 101, "video": 202, "audiobook": 303, "podcasts": 59}
+    with db._connect() as conn:
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT t.* FROM tracks t WHERE t.media_kind = ? "
+            "ORDER BY t.artist COLLATE NOCASE, t.album COLLATE NOCASE, t.track_number ASC, t.title COLLATE NOCASE",
+            ("music",),
+        ).fetchall()
+    assert not any("USE TEMP B-TREE FOR ORDER BY" in row["detail"] for row in plan)
+    latest = db.list_latest_episodes_by_podcast()
+    assert latest[p1]["title"] == "New"
+    assert latest[p2]["title"] == "Played"
+    latest_unplayed = db.list_latest_episodes_by_podcast(only_unplayed=True)
+    assert latest_unplayed[p1]["title"] == "Old"
+    assert p2 not in latest_unplayed
+
+
+def test_smart_playlist_sidebar_uses_one_track_snapshot(tmp_path: Path, monkeypatch) -> None:
+    db = Database(tmp_path / "smart-snapshot.db")
+    for index, genre in enumerate(("Jazz", "Rock", "Jazz")):
+        db.upsert_track({"file_path": str(tmp_path / f"track-{index}.mp3"), "title": f"Track {index}", "genre": genre})
+    db.create_smart_playlist("Jazz", {"rules": [{"field": "genre", "op": "is", "value": "Jazz"}]})
+    db.create_smart_playlist("Rock", {"rules": [{"field": "genre", "op": "is", "value": "Rock"}]})
+
+    original_list_tracks = db.list_tracks
+    calls = 0
+
+    def counted_list_tracks(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_list_tracks(*args, **kwargs)
+
+    monkeypatch.setattr(db, "list_tracks", counted_list_tracks)
+    playlists = db.list_playlists()
+    assert calls == 1
+    assert {item["name"]: item["track_count"] for item in playlists} == {"Jazz": 2, "Rock": 1}
+
+
+@requires_qt
+def test_device_panel_persists_empty_selected_podcast_mode(tmp_path: Path) -> None:
+    import json
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.i18n import set_language
+    from tunesync.ui.device_panel import DeviceSummaryPanel
+
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db = Database(tmp_path / "device-selection-ui.db")
+    db.upsert_podcast({"feed_url": "https://example.org/ui-selection.xml", "title": "UI Cast"})
+    panel = DeviceSummaryPanel(db, AppleDeviceManager(db))
+    device = AppleDevice(udid="SIM-EMPTY-SELECTION", name="Test iPhone", device_class="ios_modern")
+    panel.load_device(device)
+
+    assert panel.capacity_lbl.text() == "Nicht gemeldet"
+    assert panel.segmented_bar._segments[0][0] == "Speicherbelegung unbekannt"
+    assert panel.all_podcasts_chk.isChecked()
+    assert panel.podcasts_list.count() == 1
+
+    capacity_only = AppleDevice(
+        udid="SIM-CAPACITY-ONLY",
+        name="Capacity-only iPhone",
+        device_class="ios_modern",
+        total_bytes=8 * 1024**3,
+        free_bytes=0,
+        storage_available_known=False,
+    )
+    panel.load_device(capacity_only)
+    assert panel.capacity_lbl.text() == "8 GB"
+    assert panel.segmented_bar._segments[0][0] == "Freier Speicher nicht gemeldet"
+    legacy = AppleDevice(
+        udid="LEGACY-TOUCH-UI",
+        name="Old iPod touch",
+        device_class="ios_legacy",
+        model_name="iPod1,1",
+        product_version="3.1.3",
+    )
+    panel.load_device(legacy)
+    assert not panel.sync_now_btn.isEnabled()
+    assert not panel.pair_btn.isEnabled()
+    assert panel.sync_status_lbl.text() == "Schreib-Sync gesperrt (nicht geprüft)"
+    assert "nicht validiert" in panel.sync_status_lbl.toolTip().lower()
+    unknown = AppleDevice(
+        udid="UNKNOWN-IOS-UI",
+        name="Unknown iOS device",
+        device_class="ios_unknown",
+        paired=False,
+    )
+    panel.load_device(unknown)
+    assert panel.pair_btn.isEnabled()
+    assert not panel.sync_now_btn.isEnabled()
+    assert panel.sync_status_lbl.text() == "Sync deaktiviert"
+    panel.load_device(device)
+    assert panel.podcasts_list.item(0).checkState() == Qt.CheckState.Checked
+
+    panel.all_podcasts_chk.setChecked(False)
+    panel.podcasts_list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    saved = db.get_or_create_device_profile(device.udid, device.name, device.device_class)
+    assert saved["podcast_selection_mode"] == "selected"
+    assert json.loads(saved["selected_podcasts_json"]) == []
+    assert AppleDeviceManager(db).build_sync_plan(device.udid)["episodes"] == []
+    panel.close()
+
+
+@requires_qt
+def test_library_import_worker_updates_the_library(tmp_path: Path) -> None:
+    import time
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.ui.main_window import TuneSyncMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    db = Database(tmp_path / "async-import.db")
+    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, window)
+    media = tmp_path / "async-import.mp3"
+    media.write_bytes(b"not-a-valid-mp3-but-readable-as-a-file")
+
+    window._start_library_import([str(media)])
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and window._library_import_worker is not None:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+
+    tracks = db.list_tracks()
+    assert len(tracks) == 1
+    assert tracks[0]["file_path"] == str(media.resolve())
+    assert "1" in window.status_lbl.text()
+    window.close()
+
+
+@requires_qt
+def test_close_to_tray_preference_controls_window_close(tmp_path: Path) -> None:
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.ui.main_window import TuneSyncMainWindow
+
+    class _FakeTray:
+        def __init__(self) -> None:
+            self.hidden = False
+
+        def hide(self) -> None:
+            self.hidden = True
+
+    app = QApplication.instance() or QApplication([])
+    db = Database(tmp_path / "tray-preference.db")
+    db.set_setting("close_to_tray", "1")
+    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, window)
+    tray = _FakeTray()
+    window.tray_icon = tray
+    window.show()
+    window.close()
+    assert not window.isVisible()
+    assert not tray.hidden  # Hidden to tray, not fully quit.
+
+    db.set_setting("close_to_tray", "0")
+    window._force_quit = True
+    window.close()
+    assert tray.hidden
+
+
+@requires_qt
+def test_quit_cancels_queued_downloads_after_confirmation(tmp_path: Path, monkeypatch) -> None:
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+    from tunesync.core.download_manager import DownloadJob
+    from tunesync.ui import main_window as main_window_module
+
+    app = QApplication.instance() or QApplication([])
+    db = Database(tmp_path / "quit-downloads.db")
+    db.set_setting("close_to_tray", "0")
+    window = main_window_module.TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, window)
+    job = DownloadJob(21, "Queued", "Show", 5, "queued")
+    window.download_mgr._jobs[job.episode_id] = job
+    window.download_mgr._queue.append(job.episode_id)
+    monkeypatch.setattr(
+        main_window_module.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+
+    window.show()
+    window.close()
+    app.processEvents()
+    assert job.status == "cancelled"
+    assert window._quit_after_downloads
+    assert not window.isVisible()
+
+
+@requires_qt
+def test_global_auto_sync_setting_gates_device_connect_sync(tmp_path: Path, monkeypatch) -> None:
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.i18n import set_language
+    from tunesync.ui.main_window import TuneSyncMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db = Database(tmp_path / "global-auto-sync.db")
+    db.set_setting("auto_sync_devices", "0")
+    db.set_setting("close_to_tray", "0")
+    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, window)
+    device = AppleDevice(
+        udid="SIM-AUTO-SYNC-GATE",
+        name="Sync Gate iPhone",
+        device_class="ios_modern",
+        paired=True,
+    )
+    db.get_or_create_device_profile(device.udid, device.name, device.device_class)
+    loaded: list[str] = []
+    triggered: list[str] = []
+    monkeypatch.setattr(window.device_page, "load_device", lambda dev: loaded.append(dev.udid))
+    monkeypatch.setattr(window.device_page, "trigger_sync", lambda: triggered.append("sync"))
+
+    window._on_devices_detected([device], initial=False)
+    assert loaded == []
+    assert triggered == []
+
+    db.set_setting("auto_sync_devices", "1")
+    window._on_devices_detected([], initial=False)
+    window._on_devices_detected([device], initial=False)
+    assert loaded == [device.udid]
+    assert triggered == ["sync"]
+
+    unidentified = AppleDevice(
+        udid="AUTO-SYNC-UNKNOWN",
+        name="Unknown iOS device",
+        device_class="ios_unknown",
+        paired=True,
+    )
+    window._on_devices_detected([], initial=False)
+    window._on_devices_detected([unidentified], initial=False)
+    assert loaded == [device.udid]
+    assert triggered == ["sync"]
+    window._force_quit = True
+    window.close()
+
+
+@requires_qt
+def test_downloads_activity_view_is_localized_and_can_retry(tmp_path: Path, monkeypatch) -> None:
+    from PyQt6.QtWidgets import QApplication, QPushButton
+    from tunesync.core.download_manager import BackgroundDownloadManager, DownloadJob
+    from tunesync.core.i18n import set_language
+    from tunesync.core.podcasts import PodcastEngine
+    from tunesync.ui.downloads_dialog import DownloadsActivityDialog
+
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db = Database(tmp_path / "downloads-view.db")
+    manager = BackgroundDownloadManager(db, PodcastEngine(db, download_root=tmp_path / "downloads"))
+    jobs = [
+        DownloadJob(1, "Folge gerade geladen", "Audio Nord", 10, "downloading", 32, 100),
+        DownloadJob(2, "Wartende Folge", "Audio Süd", 11, "queued"),
+        DownloadJob(3, "Fertige Folge", "Audio West", 12, "finished", 100, 100),
+        DownloadJob(4, "Fehlgeschlagene Folge", "Audio Ost", 13, "failed", error="HTTP 503"),
+        DownloadJob(5, "Abgebrochene Folge", "Audio Mitte", 14, "cancelled"),
+    ]
+    manager._jobs = {job.episode_id: job for job in jobs}
+    dialog = DownloadsActivityDialog(manager)
+
+    assert dialog.table.rowCount() == 5
+    assert dialog.table.horizontalHeaderItem(2).text() == "Status"
+    assert dialog.table.item(0, 2).text() == "Lädt"
+    assert dialog.table.item(3, 2).toolTip().endswith("HTTP 503")
+    assert dialog.table.horizontalHeaderItem(5).text() == "Rate · Restzeit"
+    actions = dialog.table.cellWidget(3, 6)
+    assert actions is not None
+    retry_button = actions.findChild(QPushButton)
+    assert isinstance(retry_button, QPushButton)
+    retried: list[int] = []
+    monkeypatch.setattr(manager, "enqueue", lambda episode_id: retried.append(episode_id) or True)
+    retry_button.click()
+    assert retried == [4]
+
+    set_language("en")
+    dialog.retranslate_ui()
+    assert dialog.table.horizontalHeaderItem(2).text() == "Status"
+    assert dialog.table.item(0, 2).text() == "Downloading"
+    dialog.close()
+    set_language("de")
 
 
 def test_v12_smart_playlists_and_tag_editor_id3_roundtrip(tmp_path: Path) -> None:
@@ -415,6 +1120,7 @@ def test_v12_two_way_status_sync_vlc_sqlite_and_deleted_episode(tmp_path: Path) 
 
 @requires_qt
 def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> None:
+    from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QApplication
     from tunesync.core.player import ITUNES_EQ_PRESETS, AudioPlayerBackend
     from tunesync.ui.equalizer_dialog import EqualizerDialog
@@ -423,12 +1129,28 @@ def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> N
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "v12_ui.db")
 
-    # 2 Alben in verschiedenen Genres für den 3-Spalten-Browser einfügen
+    # 2 Alben in verschiedenen Genres für die fünf Filterdimensionen des Spaltenbrowsers.
     db.upsert_track(
-        {"file_path": str(tmp_path / "a.mp3"), "title": "Song A", "artist": "Artist 1", "album": "Album X", "genre": "Electronic"}
+        {
+            "file_path": str(tmp_path / "a.mp3"),
+            "title": "Song A",
+            "artist": "Artist 1",
+            "album": "Album X",
+            "album_artist": "Album Artist A",
+            "genre": "Electronic",
+            "year": 2024,
+        }
     )
     db.upsert_track(
-        {"file_path": str(tmp_path / "b.mp3"), "title": "Song B", "artist": "Artist 2", "album": "Album Y", "genre": "Jazz"}
+        {
+            "file_path": str(tmp_path / "b.mp3"),
+            "title": "Song B",
+            "artist": "Artist 2",
+            "album": "Album Y",
+            "album_artist": "Album Artist B",
+            "genre": "Jazz",
+            "year": 2025,
+        }
     )
 
     player = AudioPlayerBackend()
@@ -441,17 +1163,37 @@ def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> N
     win = TuneSyncMainWindow(db=db, enable_demo_device=True)
     win.show()
     app.processEvents()
+    _wait_for_device_scan(app, win)
 
-    # 3-Spalten-Browser einschalten und nach Genre 'Jazz' filtern
+    win.tracks_table.sortItems(3, Qt.SortOrder.DescendingOrder)
+    app.processEvents()
+    assert [track["artist"] for track in win._track_table_order()] == ["Artist 2", "Artist 1"]
+    for row in range(win.tracks_table.rowCount()):
+        table_id = int(win.tracks_table.item(row, 0).data(Qt.ItemDataRole.UserRole))
+        assert int(win._track_by_table_row(row)["id"]) == table_id
+
+    # Fünf Filterfacetten einschalten; Genre -> Album-Künstler -> Jahr muss kumulativ filtern.
     win.toggle_column_browser(True)
     app.processEvents()
     assert win.column_browser_frame.isVisible()
     assert win.col_genres_list.count() == 3  # Alle + Electronic + Jazz
-    # Zeile 2 = Jazz auswählen
-    win.col_genres_list.setCurrentRow(2)
+    assert win.col_artists_list.count() == 3
+    assert win.col_albums_list.count() == 3
+    assert win.col_album_artists_list.count() == 3
+    assert win.col_years_list.count() == 3
+    win.col_genres_list.setCurrentRow(2)  # Jazz
     app.processEvents()
     assert len(win._displayed_tracks) == 1
     assert win._displayed_tracks[0]["genre"] == "Jazz"
+    assert win.col_album_artists_list.count() == 2
+    win.col_album_artists_list.setCurrentRow(1)
+    app.processEvents()
+    assert win._col_album_artist_filter == "Album Artist B"
+    assert win.col_years_list.count() == 2
+    win.col_years_list.setCurrentRow(1)
+    app.processEvents()
+    assert len(win._displayed_tracks) == 1
+    assert win._displayed_tracks[0]["year"] == 2025
 
     # Equalizer-Dialog instanziieren
     eq_dlg = EqualizerDialog(db, win.player, win)
@@ -468,6 +1210,111 @@ def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> N
     assert ok_res
 
     win.close()
+
+
+@requires_qt
+def test_podcast_station_navigation_shows_filtered_episodes(tmp_path: Path) -> None:
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.i18n import set_language
+    from tunesync.ui.main_window import TuneSyncMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db = Database(tmp_path / "station-navigation.db")
+    db.set_setting("close_to_tray", "0")
+    podcast_id = db.upsert_podcast({"feed_url": "https://example.org/station-ui.xml", "title": "Station UI Show"})
+    played_id, _ = db.upsert_episode(
+        podcast_id,
+        {"guid": "played", "title": "Played Episode", "audio_url": "https://example.org/played.mp3", "pub_timestamp": 1},
+    )
+    newest_id, _ = db.upsert_episode(
+        podcast_id,
+        {"guid": "newest", "title": "Newest Episode", "audio_url": "https://example.org/newest.mp3", "pub_timestamp": 2},
+    )
+    db.mark_episode_played(played_id, True)
+    station_id = db.create_podcast_station("UI Station", [podcast_id], only_unplayed=True, max_episodes=1)
+
+    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, window)
+    window.reload_sidebar()
+    station_item = None
+    for top_index in range(window.sidebar.topLevelItemCount()):
+        root = window.sidebar.topLevelItem(top_index)
+        stack = [root]
+        while stack:
+            item = stack.pop()
+            payload = item.data(0, Qt.ItemDataRole.UserRole)
+            if payload == ("podcast_station", station_id):
+                station_item = item
+                break
+            stack.extend(item.child(i) for i in range(item.childCount()))
+        if station_item is not None:
+            break
+    assert station_item is not None
+    window._on_sidebar_clicked(station_item, 0)
+    assert window._current_station_id == station_id
+    assert window.pod_header_lbl.text() == "UI Station"
+    assert window.episodes_table.rowCount() == 1
+    assert window._displayed_episodes[0]["id"] == newest_id
+    window._force_quit = True
+    window.close()
+
+
+@requires_qt
+def test_up_next_queue_shuffle_repeat_and_reorder(tmp_path: Path, monkeypatch) -> None:
+    from PyQt6.QtWidgets import QApplication
+    from tunesync.core.i18n import set_language
+    from tunesync.ui import main_window as main_window_module
+
+    app = QApplication.instance() or QApplication([])
+    set_language("de")
+    db = Database(tmp_path / "up-next.db")
+    db.set_setting("close_to_tray", "0")
+    for index, title in enumerate(("Track One", "Track Two", "Track Three")):
+        db.upsert_track(
+            {
+                "file_path": str(tmp_path / f"track-{index}.mp3"),
+                "title": title,
+                "artist": "Queue Test",
+            }
+        )
+    tracks = db.list_tracks()
+    window = main_window_module.TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, window)
+    entries = [window._track_queue_entry(track) for track in tracks]
+    window._play_queue = entries
+    window._queue_index = 0
+    monkeypatch.setattr(main_window_module.random, "shuffle", lambda items: items.reverse())
+
+    window._set_shuffle_enabled(True)
+    assert [entry["id"] for entry in window._play_queue] == [tracks[0]["id"], tracks[2]["id"], tracks[1]["id"]]
+
+    window._queue_index = 2
+    window._cycle_repeat_mode()  # off -> all
+    assert [entry["id"] for entry in window._queue_upcoming_entries()] == [tracks[0]["id"], tracks[2]["id"]]
+    reordered_tokens = [
+        int(entry["queue_token"]) for entry in reversed(window._queue_upcoming_entries())
+    ]
+    window._on_up_next_order_changed(reordered_tokens)
+    assert [entry["id"] for entry in window._play_queue] == [
+        tracks[1]["id"], tracks[2]["id"], tracks[0]["id"]
+    ]
+    assert window._queue_index == 0
+
+    window._clear_up_next()
+    assert [entry["id"] for entry in window._play_queue] == [tracks[1]["id"]]
+    window._add_track_to_up_next(tracks[0], play_next=True)
+    assert [entry["id"] for entry in window._play_queue] == [tracks[1]["id"], tracks[0]["id"]]
+
+    window.open_up_next()
+    assert window._up_next_dlg.list_widget.count() == 1
+    assert "Track One" in window._up_next_dlg.list_widget.item(0).text()
+    assert window._up_next_dlg.clear_btn.objectName() == "TextBtn"
+    assert window._up_next_dlg.close_btn.objectName() == "PrimaryBtn"
+    window._up_next_dlg.close()
+    window._force_quit = True
+    window.close()
 
 
 def test_flatpak_manifest_and_metadata() -> None:
@@ -499,20 +1346,60 @@ def test_flatpak_manifest_and_metadata() -> None:
     assert root.find("releases") is not None
 
     desktop = (repo_root / "flatpak" / f"{app_id}.desktop").read_text(encoding="utf-8")
+    assert "Type=Application" in desktop
+    assert "Name=TuneSync" in desktop
     assert f"Icon={app_id}" in desktop
     assert "Exec=tunesync" in desktop
-    assert (repo_root / "flatpak" / f"{app_id}.svg").is_file()
+    assert "Categories=AudioVideo;Audio;Video;Player;" in desktop
+    icon_path = repo_root / "flatpak" / f"{app_id}.svg"
+    source_icon_path = repo_root / "assets" / "tunesync.svg"
+    assert icon_path.is_file()
+    assert source_icon_path.is_file()
+    icon_root = ET.parse(icon_path).getroot()
+    assert icon_root.tag.endswith("svg")
+    assert icon_root.get("viewBox") == "0 0 512 512"
+    icon_svg = source_icon_path.read_text(encoding="utf-8")
+    assert "#20E3C3" in icon_svg and "#176BFA" in icon_svg
+    assert 'stroke="#FFFFFF"' in icon_svg
+    assert icon_path.read_bytes() == source_icon_path.read_bytes()
+
+    app_module = next(
+        module for module in manifest["modules"]
+        if isinstance(module, dict) and module.get("name") == "tunesync"
+    )
+    commands = app_module["build-commands"]
+    assert any(f"share/applications/{app_id}.desktop" in command for command in commands)
+    assert any(f"share/icons/hicolor/scalable/apps/{app_id}.svg" in command for command in commands)
+    installer = (repo_root / "packaging" / "install_ubuntu_debian.sh").read_text(encoding="utf-8")
+    assert '"/usr/share/applications/${APP_ID}.desktop"' in installer
+    assert '"/usr/share/icons/hicolor/scalable/apps/${APP_ID}.svg"' in installer
+    main_source = (repo_root / "tunesync" / "main.py").read_text(encoding="utf-8")
+    assert "app.setDesktopFileName(APP_ID)" in main_source
+    assert "app.setWindowIcon(app_icon)" in main_source
+
+
+@requires_qt
+def test_device_illustrations_follow_apple_product_type() -> None:
+    from tunesync.ui.icons import _device_illustration_variant
+
+    assert _device_illustration_variant("ios_legacy", "iPod1,1") == "ipod_touch_1g"
+    assert _device_illustration_variant("ios_modern", "iPhone15,2") == "iphone_dynamic_island"
+    assert _device_illustration_variant("ios_modern", "iPhone14,2") == "iphone_notch"
+    assert _device_illustration_variant("ios_modern", "iPad13,1") == "ipad"
+    assert _device_illustration_variant("ios_unknown") == "ios_unknown"
+    assert _device_illustration_variant("ipod_classic") == "ipod_classic"
 
 
 @requires_qt
 def test_v20_self_explanatory_icon_ui(tmp_path: Path) -> None:
-    """Icon-First-Oberfläche: keine überflüssigen Button-Texte."""
+    """Toolbar bleibt icon-first; die Geräteansicht beschriftet zentrale Sync-Steuerelemente."""
     from PyQt6.QtWidgets import QApplication
     from tunesync.ui.main_window import TuneSyncMainWindow
 
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "v20.db")
     win = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _wait_for_device_scan(app, win)
     assert win.eq_btn.text() == ""
     assert win.mini_btn.text() == ""
     assert win.dl_activity_btn.text() == ""
@@ -521,9 +1408,11 @@ def test_v20_self_explanatory_icon_ui(tmp_path: Path) -> None:
     assert win.btn_music_grid.text() == ""
     assert win.add_source_btn.text() == ""
     assert win.only_unplayed_chk.text() == ""
-    assert win.device_page.sync_now_btn.text() == ""
-    assert win.device_page.pair_btn.text() == ""
-    assert win.device_page.tabs.tabText(0) == ""
+    assert win.btn_col_browser.accessibleName() == "Spaltenbrowser"
+    assert win.device_page.sync_now_btn.text() == "Synchronisieren"
+    assert win.device_page.pair_btn.text() == "Koppeln"
+    assert win.device_page.tabs.tabText(0) == "Übersicht"
+    assert win.device_page.tabs.tabText(1) == "Musik"
 
     tid = db.upsert_track({"file_path": str(tmp_path / "x.mp3"), "title": "Test", "artist": "Artist"})
     from tunesync.ui.track_info_dialog import TrackInfoDialog
@@ -668,6 +1557,7 @@ def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Pat
     set_language("de")
     db.set_setting("ui_language", "de")
     win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    _wait_for_device_scan(app, win)
     assert win.tracks_table.alternatingRowColors() is True
     assert win.episodes_table.alternatingRowColors() is True
 
@@ -769,11 +1659,14 @@ def test_v22_itunes_device_summary_multicover_multilang_and_accessibility_audit(
     win = TuneSyncMainWindow(db=db, enable_demo_device=True)
     win.resize(1260, 780)
     win.show()
+    _wait_for_device_scan(app, win)
     dev = list(win._devices_by_udid.values())[0]
     win.device_page.load_device(dev)
     win.stack.setCurrentWidget(win.device_page)
     app.processEvents()
 
+    assert win.device_page.pair_btn.text() == "Gekoppelt"
+    assert not win.device_page.pair_btn.isEnabled()
     assert len(win.device_page.segmented_bar._segments) == 7
     rep_dev = audit_widget_tree(win, "DeviceSummary_DE")
     assert rep_dev.error_count == 0, f"Audit errors: {rep_dev.issues}"
