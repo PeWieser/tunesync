@@ -510,6 +510,18 @@ QPushButton:focus {{
     border: 1.5px solid #0066d6;
 }}
 
+/* All disabled actions should read as unavailable, not merely ignore clicks. */
+QPushButton:disabled {{
+    background-color: #f1f2f5;
+    border-color: #d8dbe2;
+    color: #858a94;
+}}
+
+QPushButton:disabled:hover {{
+    background-color: #f1f2f5;
+    border-color: #d8dbe2;
+}}
+
 QPushButton#PrimaryBtn {{
     background-color: #0066d6;
     border: 1px solid #0058ba;

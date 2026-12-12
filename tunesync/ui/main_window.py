@@ -138,14 +138,13 @@ class DeviceScanWorker(QThread):
     devices_detected = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, manager: AppleDeviceManager, include_demo_if_empty: bool, parent: QWidget) -> None:
+    def __init__(self, manager: AppleDeviceManager, parent: QWidget) -> None:
         super().__init__(parent)
         self.manager = manager
-        self.include_demo_if_empty = include_demo_if_empty
 
     def run(self) -> None:
         try:
-            self.devices_detected.emit(self.manager.detect_devices(include_demo_if_empty=self.include_demo_if_empty))
+            self.devices_detected.emit(self.manager.detect_devices())
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -192,7 +191,6 @@ class TuneSyncMainWindow(QMainWindow):
     def __init__(
         self,
         db: Optional[Database] = None,
-        enable_demo_device: bool = False,
     ) -> None:
         super().__init__()
         self.db = db or Database()
@@ -208,7 +206,6 @@ class TuneSyncMainWindow(QMainWindow):
         self.download_mgr = BackgroundDownloadManager(
             self.db, self.podcast_engine, max_concurrent=max_downloads, parent=self
         )
-        self.enable_demo_device = enable_demo_device
         self._force_quit = False
         self._quit_after_downloads = False
         self._quit_close_scheduled = False
@@ -410,11 +407,6 @@ class TuneSyncMainWindow(QMainWindow):
         act_scan_dev.triggered.connect(lambda: self._poll_connected_devices(initial=False))
         dev_menu.addAction(act_scan_dev)
 
-        act_toggle_sim = QAction("Demo", self)
-        act_toggle_sim.setCheckable(True)
-        act_toggle_sim.setChecked(self.enable_demo_device)
-        act_toggle_sim.toggled.connect(self._toggle_demo_device)
-        dev_menu.addAction(act_toggle_sim)
 
     # ---------------- System-Tray ----------------
     def _setup_system_tray(self) -> None:
@@ -1181,7 +1173,7 @@ class TuneSyncMainWindow(QMainWindow):
             for udid, dev in self._devices_by_udid.items():
                 glyph = "iphone" if dev.device_class == "ios_modern" else "ipod"
                 batt_short = dev.battery_badge_short()
-                short_name = dev.name.replace(" (Simulations-Vorschau)", "").replace(" (Vorschau)", "")
+                short_name = dev.name
                 if len(short_name) > 14:
                     short_name = short_name[:13] + "…"
                 batt_suffix = f"  {batt_short}" if batt_short else ""
@@ -2924,14 +2916,10 @@ class TuneSyncMainWindow(QMainWindow):
         self._podcast_timer.timeout.connect(lambda: self.trigger_podcast_refresh(None))
         self._podcast_timer.start()
 
-    def _toggle_demo_device(self, enabled: bool) -> None:
-        self.enable_demo_device = enabled
-        self._poll_connected_devices(initial=False)
-
     def _poll_connected_devices(self, initial: bool = False) -> None:
         if self._device_scan_worker is not None and self._device_scan_worker.isRunning():
             return
-        worker = DeviceScanWorker(self.sync_mgr, self.enable_demo_device, self)
+        worker = DeviceScanWorker(self.sync_mgr, self)
         self._device_scan_worker = worker
         worker.devices_detected.connect(lambda devices, init=initial: self._on_devices_detected(devices, init))
         worker.failed.connect(

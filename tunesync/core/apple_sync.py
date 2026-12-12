@@ -1,14 +1,18 @@
-"""Apple-Geräte-Erkennung & Synchronisierungs-Engine für Linux:
-1. Moderne iPhones / iPads / iPod touch (iOS/iPadOS):
-   - USB-Erkennung, Pairing (`idevicepair`), Akku-/Speicher-Infos (`ideviceinfo`)
-   - App-Erkennung (`ifuse --list-apps`) & AFC App Document Sync (`ifuse --documents <BUNDLE_ID>`)
-   - Synchronisiert Musik, M3U8-Playlists, Hörbücher und heruntergeladene Podcasts inkrementell
-     (inkl. automatischem Entfernen gehörter Podcast-Folgen wie in iTunes!)
-   - Lokale iOS-Vollbackups (`idevicebackup2`) und Kamera-Foto-Import (`DCIM`)
-2. Klassische iPods (iPod Classic, Nano, Mini, Shuffle):
-   - Erkennung gemounteter `iPod_Control`-Laufwerke unter `/media/$USER`, `/run/media/$USER`, `/mnt`
-   - Direkte Synchronisierung in die native iPod-Datenbank über `libgpod` (Python-Bindings `gpod` oder CLI/C-Helper)
-     bzw. strukturierter Sync + Playlisten-Aktualisierung.
+"""Linux-Erkennung und geräteabhängige Medienfunktionen für Apple-Geräte.
+
+1. iPhone, iPad und iPod touch (iOS/iPadOS):
+   - USB-Erkennung/Pairing und Geräteinfos über usbmuxd/libimobiledevice.
+   - Medienübertragung nur in freigegebene App-Dokumente (AFC/ifuse), nicht in Apples native Music-/TV-Bibliothek.
+   - Lokale Backups laufen über idevicebackup2 nur bei eindeutig identifizierten, gekoppelten Geräten ab iOS 4;
+     unbekannte, ältere und nicht validierte Geräte werden gesperrt.
+   - DCIM-Dateiimport ist ein eigener Pfad und setzt ein gekoppeltes, unterstütztes iOS-Gerät mit DCIM-Inhalten voraus.
+2. Klassische iPods mit gemountetem `iPod_Control`-Volume:
+   - Erkennung in üblichen Medien-Mountpoints.
+   - Native iTunesDB-Funktionen hängen von optionalem libgpod und der exakten Modell-/Firmwaregeneration ab;
+     der Datei-/Ordner-Fallback ist kein gleichwertiger nativer Datenbank-Sync.
+
+Die Implementierung ersetzt keine generationsgenaue Hardwarevalidierung; sie behauptet keine universelle
+Apple-Gerätekompatibilität.
 """
 
 from __future__ import annotations
@@ -143,38 +147,11 @@ class AppleDeviceManager:
         return tools
 
     # ---------------- Geräte-Erkennung ----------------
-    def detect_devices(self, include_demo_if_empty: bool = False) -> list[AppleDevice]:
+    def detect_devices(self) -> list[AppleDevice]:
+        """Liefert ausschließlich physisch erkannte Geräte; es gibt keinen Demo-/Fallback-Eintrag."""
         devices: list[AppleDevice] = []
         devices.extend(self._detect_ios_devices())
         devices.extend(self._detect_classic_ipods())
-
-        if not devices and include_demo_if_empty:
-            # Simulationsmodus zum Testen/Vorführen ohne physisch angestecktes Kabel
-            demo_root = Path(tempfile.gettempdir()) / "itunes-linux-work" / "simulated_iphone_afc"
-            demo_root.mkdir(parents=True, exist_ok=True)
-            devices.append(
-                AppleDevice(
-                    udid="SIM-IPHONE-16-PRO-DEMO",
-                    name="iPhone 16 Pro",
-                    device_class="ios_modern",
-                    model_name="Vorschau",
-                    product_version="18.2",
-                    battery_percent=88,
-                    battery_charging=True,
-                    battery_full_charged=False,
-                    external_power_connected=True,
-                    total_bytes=256 * 1024**3,
-                    free_bytes=142 * 1024**3,
-                    paired=True,
-                    storage_available_known=True,
-                    mount_point=str(demo_root),
-                    installed_media_apps=[
-                        ("org.videolan.vlc-ios", "VLC for Mobile"),
-                        ("com.foobar2000.mobile", "foobar2000 mobile"),
-                        ("com.tortugapower.audiobookplayer", "BookPlayer"),
-                    ],
-                )
-            )
         return devices
 
     def _detect_ios_devices(self) -> list[AppleDevice]:
@@ -659,26 +636,20 @@ class AppleDeviceManager:
     ) -> dict[str, Any]:
         app_id = initial_profile.get("target_ios_app") or "org.videolan.vlc-ios"
 
-        is_simulated = device.udid.startswith("SIM-")
-        temp_mnt: Optional[Path] = None
-        if is_simulated and device.mount_point:
-            mount_dir = Path(device.mount_point) / app_id
-            mount_dir.mkdir(parents=True, exist_ok=True)
-        else:
-            base_tmp = (Path.home() / ".cache" / "tunesync_mnt") if is_running_in_flatpak() else None
-            if base_tmp:
-                base_tmp.mkdir(parents=True, exist_ok=True)
-            temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_ios_", dir=str(base_tmp) if base_tmp else None))
-            rc, _, err = _run_cmd(["ifuse", "-u", device.udid, "--documents", app_id, str(temp_mnt)], timeout=20)
-            if rc != 0:
-                shutil.rmtree(temp_mnt, ignore_errors=True)
-                msg = (
-                    f"Konnte App-Ordner '{app_id}' nicht über ifuse einbinden: {err}. "
-                    "Stelle sicher, dass die Ziel-App (z. B. VLC oder foobar2000) auf dem iPhone installiert ist."
-                )
-                self.db.record_sync_log(device.udid, device.name, "error", 0, 0, msg)
-                raise RuntimeError(msg)
-            mount_dir = temp_mnt
+        base_tmp = (Path.home() / ".cache" / "tunesync_mnt") if is_running_in_flatpak() else None
+        if base_tmp:
+            base_tmp.mkdir(parents=True, exist_ok=True)
+        temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_ios_", dir=str(base_tmp) if base_tmp else None))
+        rc, _, err = _run_cmd(["ifuse", "-u", device.udid, "--documents", app_id, str(temp_mnt)], timeout=20)
+        if rc != 0:
+            shutil.rmtree(temp_mnt, ignore_errors=True)
+            msg = (
+                f"Konnte App-Ordner '{app_id}' nicht über ifuse einbinden: {err}. "
+                "Stelle sicher, dass die Ziel-App (z. B. VLC oder foobar2000) auf dem iPhone installiert ist."
+            )
+            self.db.record_sync_log(device.udid, device.name, "error", 0, 0, msg)
+            raise RuntimeError(msg)
+        mount_dir = temp_mnt
 
         copied = 0
         removed = 0
@@ -1060,63 +1031,93 @@ class AppleDeviceManager:
             }
 
     # ---------------- iOS Backup, Restore & DCIM Fotos-Import ----------------
-    def create_ios_backup(self, udid: str, dest_dir: Path | str) -> tuple[bool, str]:
+    @staticmethod
+    def ios_backup2_block_reason(device: AppleDevice) -> str | None:
+        """Fail closed unless the device is identified, paired, and reports iOS 4+."""
+        if not isinstance(device, AppleDevice):
+            return tr("dev.backup_blocked_identity")
+        if device.device_class == "ios_legacy":
+            return tr("dev.backup_blocked_legacy")
+        if device.device_class == "ios_unknown":
+            return tr("dev.backup_blocked_unknown")
+        if device.device_class != "ios_modern":
+            return tr("dev.backup_blocked_non_ios")
+
+        version = (device.product_version or "").strip()
+        major_text = version.split(".", 1)[0]
+        if not major_text.isdigit():
+            return tr("dev.backup_blocked_version_unknown")
+        if int(major_text) < 4:
+            return tr("dev.backup_blocked_old_version").format(version=version)
+        if not device.paired:
+            return tr("dev.backup_blocked_unpaired")
+        return None
+
+    def create_ios_backup(self, device: AppleDevice, dest_dir: Path | str) -> tuple[bool, str]:
+        reason = self.ios_backup2_block_reason(device)
+        if reason:
+            return False, reason
         target = Path(dest_dir)
         target.mkdir(parents=True, exist_ok=True)
-        if udid.startswith("SIM-"):
-            marker = target / "Simulated_Backup_Manifest.json"
-            marker.write_text(json.dumps({"udid": udid, "status": "ok", "created": self.db.now_iso()}), encoding="utf-8")
-            return True, f"Simulations-Backup unter {target} erstellt."
-        rc, out, err = _run_cmd(["idevicebackup2", "-u", udid, "backup", "--full", str(target)], timeout=1800)
+        rc, out, err = _run_cmd(
+            ["idevicebackup2", "-u", device.udid, "backup", "--full", str(target)], timeout=1800
+        )
         return (rc == 0), (out or err)
 
-    def restore_ios_backup(self, udid: str, backup_dir: Path | str) -> tuple[bool, str]:
-        """Stellt ein lokales iOS-Backup über `idevicebackup2 restore` wieder her."""
+    def restore_ios_backup(self, device: AppleDevice, backup_dir: Path | str) -> tuple[bool, str]:
+        """Stellt ein kompatibles lokales iOS-Backup über `idevicebackup2 restore` wieder her."""
+        reason = self.ios_backup2_block_reason(device)
+        if reason:
+            return False, reason
         source = Path(backup_dir)
         if not source.is_dir():
             return False, f"Backup-Ordner nicht gefunden: {source}"
-        if udid.startswith("SIM-"):
-            marker = source / "Simulated_Backup_Manifest.json"
-            if marker.is_file():
-                return True, f"Simulations-Backup aus {source} erfolgreich geprüft und wiederhergestellt."
-            return True, f"Simulations-Wiederherstellung aus {source} abgeschlossen."
         rc, out, err = _run_cmd(
-            ["idevicebackup2", "-u", udid, "restore", "--system", "--settings", str(source)],
+            ["idevicebackup2", "-u", device.udid, "restore", "--system", "--settings", str(source)],
             timeout=3600,
         )
         return (rc == 0), (out or err or "Backup-Wiederherstellung abgeschlossen.")
 
+    @staticmethod
+    def ios_dcim_block_reason(device: AppleDevice) -> str | None:
+        """Fail closed for DCIM unless an identified, paired iOS device is selected."""
+        if not isinstance(device, AppleDevice):
+            return tr("dev.backup_blocked_identity")
+        if device.device_class == "ios_legacy":
+            return tr("dev.dcim_blocked_legacy")
+        if device.device_class == "ios_unknown":
+            return tr("dev.dcim_blocked_unknown")
+        if device.device_class != "ios_modern":
+            return tr("dev.dcim_blocked_non_ios")
+        if not device.paired:
+            return tr("dev.dcim_blocked_unpaired")
+        return None
+
     def import_dcim_photos(self, device: AppleDevice, dest_dir: Path | str) -> tuple[bool, int, str]:
         """
-        Importiert Kamera-Fotos und -Videos (HEIC, JPG, PNG, MOV, MP4) aus dem `DCIM`-Ordner
-        eines gekoppelten iPhones/iPads über `ifuse` in einen lokalen Linux-Ordner.
+        Importiert Kamera-Fotos und -Videos aus dem `DCIM`-Ordner eines gekoppelten,
+        identifizierten iPhones/iPads über `ifuse` in einen lokalen Linux-Ordner.
+        Dieser Pfad ist getrennt von Backup, Restore und Mediensynchronisierung.
         """
+        reason = self.ios_dcim_block_reason(device)
+        if reason:
+            return False, 0, reason
+        if not _has_cmd("ifuse"):
+            return False, 0, "Paket 'ifuse' nicht gefunden."
+
         target = Path(dest_dir)
         target.mkdir(parents=True, exist_ok=True)
         media_exts = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".mov", ".mp4", ".m4v", ".dng"}
 
-        is_sim = device.udid.startswith("SIM-")
-        temp_mnt: Optional[Path] = None
-        if is_sim and device.mount_point:
-            dcim_dir = Path(device.mount_point) / "DCIM" / "100APPLE"
-            dcim_dir.mkdir(parents=True, exist_ok=True)
-            # Im Simulationsmodus eine kleine Beispiel-Kameradatei bereitstellen, falls leer
-            sample_img = dcim_dir / "IMG_0001_DEMO.JPG"
-            if not any(dcim_dir.iterdir()):
-                sample_img.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
-            root_dcim = Path(device.mount_point) / "DCIM"
-        else:
-            if not _has_cmd("ifuse"):
-                return False, 0, "Paket 'ifuse' nicht gefunden."
-            base_tmp = (Path.home() / ".cache" / "tunesync_mnt") if is_running_in_flatpak() else None
-            if base_tmp:
-                base_tmp.mkdir(parents=True, exist_ok=True)
-            temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_dcim_", dir=str(base_tmp) if base_tmp else None))
-            rc, _, err = _run_cmd(["ifuse", "-u", device.udid, str(temp_mnt)], timeout=20)
-            if rc != 0:
-                shutil.rmtree(temp_mnt, ignore_errors=True)
-                return False, 0, f"DCIM-Mount fehlgeschlagen: {err}"
-            root_dcim = temp_mnt / "DCIM"
+        base_tmp = (Path.home() / ".cache" / "tunesync_mnt") if is_running_in_flatpak() else None
+        if base_tmp:
+            base_tmp.mkdir(parents=True, exist_ok=True)
+        temp_mnt = Path(tempfile.mkdtemp(prefix="tunesync_dcim_", dir=str(base_tmp) if base_tmp else None))
+        rc, _, err = _run_cmd(["ifuse", "-u", device.udid, str(temp_mnt)], timeout=20)
+        if rc != 0:
+            shutil.rmtree(temp_mnt, ignore_errors=True)
+            return False, 0, f"DCIM-Mount fehlgeschlagen: {err}"
+        root_dcim = temp_mnt / "DCIM"
 
         copied = 0
         try:

@@ -109,6 +109,12 @@
   </recommends>
 
   <releases>
+    <release version="2.4.0" date="2026-12-12">
+      <description>
+        <p>Backup and restore now state their device access honestly, media sync wording is separated from backup behaviour, disabled controls read as unavailable, and the command line no longer offers a simulated demo device.</p>
+        <p xml:lang="de">Sicherung und Wiederherstellung benennen ihren Geraetezugriff jetzt ehrlich, Medien-Sync ist sprachlich von der Sicherung getrennt, deaktivierte Bedienelemente erscheinen als nicht verfuegbar, und die Kommandozeile bietet kein simuliertes Demo-Geraet mehr an.</p>
+      </description>
+    </release>
     <release version="2.3.0" date="2026-12-11">
       <description>
         <p>Podcast stations with unplayed-episode filters, an Up Next queue, a five-column browser (genre, artist, album, album artist, year), download pause/resume with HTTP range continuation, background import and device search, and a fail-closed block for unverified legacy devices such as the first-generation iPod touch.</p>

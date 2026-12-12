@@ -331,9 +331,14 @@ class DeviceSummaryPanel(QWidget):
         bk_btn_row.addStretch()
 
         self.latest_backup_lbl = QLabel(backups_card)
+        self.latest_backup_lbl.setWordWrap(True)
         self.latest_backup_lbl.setStyleSheet("color: #545458; font-size: 11px;")
+        self.backup_access_note_lbl = QLabel(backups_card)
+        self.backup_access_note_lbl.setWordWrap(True)
+        self.backup_access_note_lbl.setStyleSheet("color: #7a4d00; font-size: 11px;")
         bk_right.addLayout(bk_btn_row)
         bk_right.addWidget(self.latest_backup_lbl)
+        bk_right.addWidget(self.backup_access_note_lbl)
         bk_right.addStretch()
         bk_cols.addLayout(bk_right, 1)
 
@@ -579,17 +584,12 @@ class DeviceSummaryPanel(QWidget):
             self.pair_btn.setToolTip(tr("dev.pair"))
             self.apply_btn.setText(tr("dev.apply"))
             self.sync_now_btn.setText(tr("dev.sync"))
-            self.sync_now_btn.setToolTip(tr("dev.sync"))
+            self.sync_now_btn.setToolTip(tr("dev.sync_media_tooltip"))
             self.segmented_bar.setToolTip(tr("dev.capacity_estimate"))
             self.capacity_lbl.setToolTip(tr("dev.capacity_estimate"))
 
-            self.tabs.setTabText(0, tr("dev.tab_overview"))
-            self.tabs.setTabText(1, tr("dev.tab_music"))
-            self.tabs.setTabText(2, tr("dev.tab_movies"))
-            self.tabs.setTabText(3, tr("dev.tab_audiobooks"))
-            self.tabs.setTabText(4, tr("dev.tab_podcasts"))
-            self.tabs.setTabText(5, tr("dev.tab_system"))
             for idx, key in enumerate(("dev.tab_overview", "dev.tab_music", "dev.tab_movies", "dev.tab_audiobooks", "dev.tab_podcasts", "dev.tab_system")):
+                self.tabs.setTabText(idx, tr(key).replace("&", "&&"))
                 self.tabs.setTabToolTip(idx, tr(key))
 
             self.backups_hdr_lbl.setText(tr("dev.backups_title"))
@@ -601,6 +601,7 @@ class DeviceSummaryPanel(QWidget):
             self.bak_restore_btn.setText(tr("dev.backup_restore"))
             self.dcim_import_btn.setToolTip(tr("dev.import_photos"))
             self.latest_backup_lbl.setText(tr("dev.latest_backup"))
+            self.backup_access_note_lbl.setText(tr("dev.backup_access_note"))
 
             self.options_hdr_lbl.setText(tr("dev.options_title"))
             self.auto_sync_chk.setText(tr("dev.auto_sync"))
@@ -664,6 +665,7 @@ class DeviceSummaryPanel(QWidget):
         finally:
             self._loading_device = False
         self._update_sync_controls()
+        self._update_backup_controls(self._device)
 
     def _update_sync_controls(self) -> None:
         state_controls = (
@@ -787,13 +789,29 @@ class DeviceSummaryPanel(QWidget):
             self._device_warning_active = True
         else:
             self.pair_btn.setToolTip(tr("dev.paired" if paired else "dev.pair"))
-            self.sync_now_btn.setToolTip(tr("dev.sync"))
+            self.sync_now_btn.setToolTip(tr("dev.sync_media_tooltip"))
             running = self._worker is not None and self._worker.isRunning()
             self.sync_now_btn.setEnabled(not running)
             if self._device_warning_active:
                 self.sync_status_lbl.clear()
                 self.sync_status_lbl.setToolTip("")
                 self._device_warning_active = False
+        dcim_reason = self.sync_mgr.ios_dcim_block_reason(device) or ""
+        self.dcim_import_btn.setEnabled(not dcim_reason)
+        self.dcim_import_btn.setToolTip(dcim_reason or tr("dev.import_photos"))
+        self._update_backup_controls(device)
+
+    def _update_backup_controls(self, device: Optional[AppleDevice]) -> None:
+        if device is None:
+            reason = tr("dev.backup_no_device")
+        else:
+            reason = self.sync_mgr.ios_backup2_block_reason(device)
+        enabled = not reason
+        for button in (self.bak_create_btn, self.bak_restore_btn):
+            button.setEnabled(enabled)
+            button.setToolTip(reason or tr("dev.backup_supported"))
+        self.backup_access_note_lbl.setVisible(enabled)
+        self.latest_backup_lbl.setText(reason or tr("dev.latest_backup"))
 
     def _refresh_capacity_bar(self, device: AppleDevice) -> None:
         if device.total_bytes <= 0:
@@ -1072,10 +1090,22 @@ class DeviceSummaryPanel(QWidget):
     def _run_backup(self) -> None:
         if not self._device:
             return
+        reason = self.sync_mgr.ios_backup2_block_reason(self._device)
+        if reason:
+            QMessageBox.warning(self, tr("dev.backup_create"), reason)
+            return
         dest = QFileDialog.getExistingDirectory(self, tr("dev.backup_create"), str(Path.home()))
         if not dest:
             return
-        ok, msg = self.sync_mgr.create_ios_backup(self._device.udid, dest)
+        ans = QMessageBox.question(
+            self,
+            tr("dev.backup_create"),
+            tr("dev.backup_confirm_warning").format(device=self._device.name, destination=dest),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        ok, msg = self.sync_mgr.create_ios_backup(self._device, dest)
         if ok:
             QMessageBox.information(self, tr("dev.backup_create"), msg)
         else:
@@ -1084,18 +1114,22 @@ class DeviceSummaryPanel(QWidget):
     def _run_restore_backup(self) -> None:
         if not self._device:
             return
+        reason = self.sync_mgr.ios_backup2_block_reason(self._device)
+        if reason:
+            QMessageBox.warning(self, tr("dev.backup_restore"), reason)
+            return
         src = QFileDialog.getExistingDirectory(self, tr("dev.backup_restore"), str(Path.home()))
         if not src:
             return
         ans = QMessageBox.question(
             self,
             tr("dev.backup_restore"),
-            f"{self._device.name} <- '{src}'?",
+            tr("dev.restore_confirm_warning").format(device=self._device.name, backup=src),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
-        ok, msg = self.sync_mgr.restore_ios_backup(self._device.udid, src)
+        ok, msg = self.sync_mgr.restore_ios_backup(self._device, src)
         if ok:
             QMessageBox.information(self, tr("dev.backup_restore"), msg)
         else:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tunesync"
-version = "2.3.0"
+version = "2.4.0"
 description = "Bilingual Linux media library (music, movies, audiobooks, podcasts), online metadata editor, and Apple device sync"
 readme = "README.md"
 requires-python = ">=3.10"

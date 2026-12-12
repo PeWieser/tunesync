@@ -116,13 +116,10 @@ Schneller Weg zum Entwickeln; die Sandbox wird dabei **nicht** getestet.
 python3 -m venv .venv && . .venv/bin/activate
 pip install PyQt6 pytest requests mutagen feedparser
 
-# starten
+# starten (Geräteansicht zeigt nur tatsächlich erkannte Hardware)
 python3 -m tunesync.main
 
-# mit simuliertem iPhone, falls kein Gerät angesteckt ist
-python3 -m tunesync.main --demo-device
-
-# Tests
+# Tests (Geräte-/USB-Aufrufe werden in Unit-Tests gemockt; keine Demo-Geräte im App-Pfad)
 QT_QPA_PLATFORM=offscreen pytest tests -q
 ```
 
