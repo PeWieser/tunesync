@@ -22,11 +22,6 @@ def main(argv: list[str] | None = None) -> int:
         description="TuneSync Linux — iTunes-inspirierte Medienverwaltung, Podcast-Client & Apple-Geräte-Sync",
     )
     parser.add_argument("--db", help="Optionaler Pfad zur SQLite-Datenbank", default=None)
-    parser.add_argument(
-        "--demo-device",
-        action="store_true",
-        help="Blendet ein simuliertes iPhone ein, falls kein echtes USB-Gerät angesteckt ist",
-    )
     args = parser.parse_args(argv)
 
     app = QApplication(sys.argv)
@@ -44,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         app.setWindowIcon(app_icon)
 
     db = Database(args.db) if args.db else Database()
-    win = TuneSyncMainWindow(db=db, enable_demo_device=args.demo_device)
+    win = TuneSyncMainWindow(db=db)
     win.show()
     return app.exec()
 

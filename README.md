@@ -1,6 +1,6 @@
 # TuneSync 2.2.0 — Mediathek & Apple-Geräte-Sync für Linux
 
-Native Desktop-Anwendung (`PyQt6`) im Stil des klassischen iTunes für **Musik, Filme & Videos, Hörbücher, Podcasts** und **Zwei-Wege-USB-Geräteverwaltung** (moderne iPhones/iPads sowie klassische iPods) — vollständig zweisprachig (**Deutsch & English**) und nach **WCAG 2.1 AA** auf Kontrast, Zielgrößen und überlappungsfreie Geometrie geprüft.
+Native Desktop-Anwendung (`PyQt6`) mit iTunes-inspirierter Oberfläche für eine **lokale Mediathek** aus Musik, Filmen, Hörbüchern und Podcasts. Gerätefunktionen sind bewusst begrenzt und generationsabhängig: iOS-Medien werden in unterstützte App-Dokumente kopiert; klassische iPods benötigen je nach Modell optionale `libgpod`-Unterstützung. Das Projekt ist kein nachgewiesener Vollersatz für iTunes. Die Oberfläche ist zweisprachig (**Deutsch & English**); automatisierte UI-Tests prüfen ausgewählte Kontrast-, Zielgrößen- und Geometrieeigenschaften.
 
 <p align="center">
   <img src="assets/store/01-geraeteuebersicht.png" alt="TuneSync Geräteübersicht" width="820">
@@ -67,11 +67,19 @@ Der komplette `libimobiledevice`-Stack (`libusb`, `libplist`, `libimobiledevice-
 
 ## Highlights in Version 2.2.0
 
-- **Originale iTunes-Geräteansicht (`device_panel.py`)** mit Geräteleiste, Akku-Badge und klassischem 3-teiligem Summary-Screen: Geräte-Karte, Backup-Karte (inkl. *Jetzt sichern*, *Backup wiederherstellen*, DCIM-Foto-Import) und Options-Karte.
+- **iTunes-inspirierte Geräteübersicht (`device_panel.py`)** mit Geräteleiste, Akku-Badge und dreiteiligem Summary-Screen: Geräte-Karte, Backup-Karte (*Jetzt sichern*, getrenntes *Backup wiederherstellen*, separater DCIM-Import) und Options-Karte. Das Layout ist eine Annäherung, keine pixelgenaue oder funktionale iTunes-Parität.
 - **Mehrfarbiger iTunes-Kapazitätsbalken** (*Audio · Filme & TV · Podcasts · Bücher · Fotos · Andere · Frei*).
 - **Sprach- & Mehrfach-Cover-Auswahl** bei allen Online-Metadaten-Suchen (`Strg+I`): TMDB, MusicBrainz + Cover Art Archive, TheAudioDB, OpenLibrary, Google Books und Apple Search, mit Sprach-Dropdown (`de-DE`, `en-US`, `fr-FR`, …) und Cover-Galerie.
 - **Verlustfreies Schreiben** von Tags und Covern über Mutagen (`MP4`/`M4V` inkl. `tvsh`/`tvsn`/`tves`/`stik`) und FFmpeg (`MKV`/`MOV`/`AVI`/`MP4` `attached_pic`).
 - **Harmonische Bedienelemente & Accessibility** (`styles.py`, `ui_auditor.py`): abgerundete Dropdowns, Spinboxen, Checkboxen; automatisierter Auditor prüft Überlappungen, Zielgrößen (WCAG 2.5.8) und Textkontraste (WCAG 2.1 AA).
+
+## Gerätefunktionen und bekannte Grenzen
+
+- **Kein Demo-Gerät im normalen App- oder CLI-Pfad.** Ohne erkannte Hardware bleibt die Geräteansicht leer. Synthetische Screenshot-Fixtures werden ausschließlich durch ein separates, isoliertes Screenshot-Harness erzeugt.
+- **iOS-Mediensynchronisierung ist kein nativer iTunes-Mediathekssync:** TuneSync kopiert Dateien in unterstützte App-Dokumente; es beschreibt nicht Apples Musik-/TV-Bibliothek. Klassische iPods verwenden optional `libgpod`; Fallbacks für Ordner-Player sind keine native iTunesDB-Synchronisierung. Eine umfassende Hardware-Matrix ist nicht validiert.
+- **Backup, Restore und Synchronisierung sind getrennte Abläufe.** Das lokale Backup liest/kopiert Gerätedaten, aber Upstream-`idevicebackup2` öffnet die geräteseitige Sync-Sperrdatei schreibfähig und sperrt sie exklusiv. Deshalb wird kein strikt schreibfreier Ablauf zugesichert. Eine Änderung von Nutzerdaten wurde nicht nachgewiesen; reale Hardware wurde hier nicht getestet. Restore ist separat und kann Gerätedaten/Einstellungen überschreiben.
+- **Backup-Parität:** TuneSync bietet nur ein manuell gestartetes lokales iOS-Backup; den Zielordner wählt man bei jedem Start. Automatische Backups bei Geräteverbindung, eine Backup-Verwaltungsliste, Verschlüsselung und iCloud-Backup sind nicht implementiert. Synchronisierte Medien und weitere von Apple ausgeschlossene Inhalte müssen separat gesichert werden.
+- **Apple-Podcasts:** Es gibt öffentliche Katalogsuche und RSS/OPML-Funktionen, aber keinen unterstützten Abruf persönlicher, Apple-Account-gebundener Abos. Es gibt daher keine Apple-ID-Anmeldung oder behauptete persönliche Abo-Synchronisierung.
 
 ## Flatpak-Veröffentlichung
 

@@ -31,18 +31,75 @@ def _wait_for_device_scan(app, window, timeout: float = 5.0) -> None:
     while time.monotonic() < deadline:
         app.processEvents()
         worker = window._device_scan_worker
-        scan_released = worker is None
-        has_demo_device = bool(window._devices_by_udid) if window.enable_demo_device else True
-        if scan_released and has_demo_device:
+        if worker is None:
             return
         time.sleep(0.01)
     raise AssertionError("Timed out waiting for the asynchronous device scan")
+
+
+def _mock_ifuse_mount(monkeypatch, device_root: Path) -> None:
+    """Map the production ifuse mount call to a temporary local fixture for unit tests only."""
+    from tunesync.core import apple_sync as apple_sync_module
+
+    real_run_cmd = apple_sync_module._run_cmd
+    real_has_cmd = apple_sync_module._has_cmd
+    real_rmtree = apple_sync_module.shutil.rmtree
+
+    def fake_has_cmd(name: str) -> bool:
+        if name == "ifuse":
+            return True
+        if name in {"fusermount", "fusermount3"}:
+            return False
+        return real_has_cmd(name)
+
+    def fake_run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str, str]:
+        if cmd and cmd[0] == "ifuse":
+            if "--list-apps" in cmd:
+                return 0, "CFBundleIdentifier,Path,DisplayName\norg.videolan.vlc-ios,,VLC for Mobile", ""
+            if "--documents" in cmd:
+                source = device_root / cmd[cmd.index("--documents") + 1]
+            else:
+                source = device_root
+            source.mkdir(parents=True, exist_ok=True)
+            mount = Path(cmd[-1])
+            mount.rmdir()
+            mount.symlink_to(source, target_is_directory=True)
+            return 0, "", ""
+        return real_run_cmd(cmd, timeout=timeout)
+
+    def safe_rmtree(path, *args, **kwargs):
+        candidate = Path(path)
+        if candidate.is_symlink():
+            candidate.unlink(missing_ok=True)
+            return None
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(apple_sync_module, "_has_cmd", fake_has_cmd)
+    monkeypatch.setattr(apple_sync_module, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(apple_sync_module.shutil, "rmtree", safe_rmtree)
+
+
+def _disable_device_discovery(monkeypatch) -> None:
+    """Prevent UI tests from scanning or auto-syncing any real hardware."""
+    from tunesync.core.apple_sync import AppleDeviceManager
+
+    monkeypatch.setattr(AppleDeviceManager, "_detect_ios_devices", lambda _self: [])
+    monkeypatch.setattr(AppleDeviceManager, "_detect_classic_ipods", lambda _self: [])
 
 
 from tunesync.core.apple_sync import AppleDevice, AppleDeviceManager
 from tunesync.core.database import Database
 from tunesync.core.library import MediaLibraryManager
 from tunesync.core.podcasts import PodcastEngine
+
+
+def test_device_detection_has_no_demo_fallback(tmp_path: Path, monkeypatch) -> None:
+    manager = AppleDeviceManager(Database(tmp_path / "no-demo-device.db"))
+    monkeypatch.setattr(manager, "_detect_ios_devices", lambda: [])
+    monkeypatch.setattr(manager, "_detect_classic_ipods", lambda: [])
+    assert manager.detect_devices() == []
+    with pytest.raises(TypeError):
+        manager.detect_devices(include_demo_if_empty=True)
 
 
 def test_podcast_subscribe_autodownload_and_retention(tmp_path: Path) -> None:
@@ -168,6 +225,7 @@ def test_settings_dialog_saves_preferences_and_api_keys(tmp_path: Path) -> None:
     db = Database(tmp_path / "settings-dialog.db")
     dialog = SettingsDialog(db)
     assert dialog.tabs.count() == 5
+    assert "Medien" in dialog.auto_sync_chk.text()
     dialog.auto_sync_chk.setChecked(False)
     dialog.tray_chk.setChecked(False)
     dialog.volume_spin.setValue(42)
@@ -207,7 +265,8 @@ def test_main_window_applies_saved_settings_at_runtime(tmp_path: Path, monkeypat
     set_language("de")
     db = Database(tmp_path / "runtime-settings.db")
     db.set_setting("close_to_tray", "0")
-    window = main_window_module.TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    window = main_window_module.TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, window)
 
     class _Signal:
@@ -247,7 +306,7 @@ def test_main_window_applies_saved_settings_at_runtime(tmp_path: Path, monkeypat
     window.close()
 
 
-def test_apple_device_sync_music_playlists_and_podcasts(tmp_path: Path) -> None:
+def test_apple_device_sync_music_playlists_and_podcasts(tmp_path: Path, monkeypatch) -> None:
     db = Database(tmp_path / "sync.db")
     lib = MediaLibraryManager(db)
     pod_engine = PodcastEngine(db, download_root=tmp_path / "pod_dl")
@@ -278,20 +337,21 @@ def test_apple_device_sync_music_playlists_and_podcasts(tmp_path: Path) -> None:
 
     # Simuliertes iPhone synchronisieren
     afc_dir = tmp_path / "iphone_afc"
+    _mock_ifuse_mount(monkeypatch, afc_dir)
     dev = AppleDevice(
-        udid="SIM-TEST-IPHONE",
+        udid="TEST-IPHONE",
         name="Test iPhone",
         device_class="ios_modern",
         model_name="iPhone 16",
         product_version="18.2",
-        mount_point=str(afc_dir),
+        paired=True,
     )
     db.get_or_create_device_profile(dev.udid, dev.name, dev.device_class)
     res = sync_mgr.sync_device(dev)
     assert res["status"] == "success"
     assert res["copied"] == 2  # 1 Song + 1 Podcast-Episode
 
-    target_root = Path(res["target_path"])
+    target_root = afc_dir / "org.videolan.vlc-ios" / "TuneSync"
     assert any(target_root.joinpath("Music").rglob("Sunrise.mp3"))
     assert any(target_root.joinpath("Podcasts").rglob("*Episode Eins*"))
     assert (target_root / "Playlists" / "Favoriten.m3u8").is_file()
@@ -305,17 +365,28 @@ def test_apple_device_sync_music_playlists_and_podcasts(tmp_path: Path) -> None:
 
 
 @requires_qt
-def test_gui_renders_offscreen(tmp_path: Path) -> None:
+def test_gui_renders_offscreen(tmp_path: Path, monkeypatch) -> None:
     from PyQt6.QtWidgets import QApplication
+    from tunesync.core import apple_sync as apple_sync_module
     from tunesync.ui.main_window import TuneSyncMainWindow
 
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "gui.db")
-    win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    monkeypatch.setattr(apple_sync_module.AppleDeviceManager, "_detect_ios_devices", lambda _self: [])
+    monkeypatch.setattr(apple_sync_module.AppleDeviceManager, "_detect_classic_ipods", lambda _self: [])
+    win = TuneSyncMainWindow(db=db)
     win.show()
     app.processEvents()
     _wait_for_device_scan(app, win)
     assert win.windowTitle().startswith("TuneSync")
+    assert win._devices_by_udid == {}
+    menu_texts = [
+        action.text()
+        for top_action in win.menuBar().actions()
+        if top_action.menu() is not None
+        for action in top_action.menu().actions()
+    ]
+    assert not any(text.strip().lower() == "demo" for text in menu_texts)
 
     # Cover-Grid Ansichten umschalten
     win.set_music_display_style("grid")
@@ -334,7 +405,7 @@ def test_gui_renders_offscreen(tmp_path: Path) -> None:
 
 
 @requires_qt
-def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> None:
+def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path, monkeypatch) -> None:
     import time
     from PyQt6.QtWidgets import QApplication
     from tunesync.core.download_manager import BackgroundDownloadManager
@@ -346,7 +417,7 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
 
     # 1. Prüfe Akkustand- und Ladezustands-Formatierung
     dev_chg = AppleDevice(
-        udid="SIM-BATT-1",
+        udid="TEST-BATT-1",
         name="Max iPhone",
         device_class="ios_modern",
         battery_percent=74,
@@ -358,7 +429,7 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
     assert "74%+" == dev_chg.battery_badge_short()
 
     dev_dis = AppleDevice(
-        udid="SIM-BATT-2",
+        udid="TEST-BATT-2",
         name="iPad",
         device_class="ios_modern",
         battery_percent=18,
@@ -417,6 +488,7 @@ def test_battery_charging_and_global_last_10_podcast_sync(tmp_path: Path) -> Non
     )
     plan = sync_mgr.build_sync_plan(dev_chg.udid)
     assert len(plan["episodes"]) == 10
+    _mock_ifuse_mount(monkeypatch, tmp_path / "battery-afc")
     res = sync_mgr.sync_device(dev_chg)
     assert res["copied"] == 10
 
@@ -640,6 +712,116 @@ def test_first_generation_ipod_touch_is_detected_as_legacy_and_sync_fails_closed
     assert db.list_sync_logs(unidentified.udid)[0]["status"] == "error"
 
 
+def test_ios_backup2_guards_legacy_versions_and_mocks_supported_path(tmp_path: Path, monkeypatch) -> None:
+    from tunesync.core import apple_sync as apple_sync_module
+
+    db = Database(tmp_path / "backup2-compatibility.db")
+    manager = AppleDeviceManager(db)
+    commands: list[list[str]] = []
+
+    def fake_run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str, str]:
+        commands.append(cmd)
+        return 0, "mocked success", ""
+
+    monkeypatch.setattr(apple_sync_module, "_run_cmd", fake_run_cmd)
+    legacy = AppleDevice(
+        udid="LEGACY-TOUCH-UDID",
+        name="iPod touch 1G",
+        device_class="ios_legacy",
+        model_name="iPod1,1",
+        product_version="3.1.3",
+        paired=True,
+    )
+    legacy_backup = tmp_path / "legacy-backup"
+    ok, message = manager.create_ios_backup(legacy, legacy_backup)
+    assert not ok and "1. Generation" in message
+    assert not legacy_backup.exists()
+    legacy_restore = tmp_path / "legacy-restore"
+    legacy_restore.mkdir()
+    ok, message = manager.restore_ios_backup(legacy, legacy_restore)
+    assert not ok and "1. Generation" in message
+    assert commands == []
+
+    unsupported_devices = [
+        AppleDevice("IOS3", "Old iOS", "ios_modern", product_version="3.1.3", paired=True),
+        AppleDevice("UNKNOWN", "Unknown", "ios_unknown", paired=True),
+        AppleDevice("NO-VERSION", "No version", "ios_modern", paired=True),
+        AppleDevice("UNPAIRED", "Unpaired", "ios_modern", product_version="4.0", paired=False),
+        AppleDevice("CLASSIC", "Classic iPod", "ipod_classic", product_version="iPod OS", paired=True),
+    ]
+    for index, device in enumerate(unsupported_devices):
+        assert manager.ios_backup2_block_reason(device)
+        blocked_target = tmp_path / f"blocked-{index}"
+        ok, _ = manager.create_ios_backup(device, blocked_target)
+        assert not ok
+        assert not blocked_target.exists()
+    assert commands == []
+
+    compatible = AppleDevice(
+        "IOS4-TEST", "iOS 4 test device", "ios_modern", product_version="4.0", paired=True
+    )
+    assert manager.ios_backup2_block_reason(compatible) is None
+    ok, message = manager.restore_ios_backup(compatible, tmp_path / "missing-backup")
+    assert not ok and "Backup-Ordner nicht gefunden" in message
+    assert commands == []
+
+    ok, message = manager.create_ios_backup(compatible, tmp_path / "ios4-backup")
+    assert ok and message == "mocked success"
+    restore_source = tmp_path / "ios4-restore-source"
+    restore_source.mkdir()
+    ok, message = manager.restore_ios_backup(compatible, restore_source)
+    assert ok and message == "mocked success"
+    assert len(commands) == 2
+    assert commands[0][0] == commands[1][0] == "idevicebackup2"
+    assert commands[0][3:5] == ["backup", "--full"]
+    assert commands[1][3:5] == ["restore", "--system"]
+
+    def failed_run_cmd(cmd: list[str], timeout: int = 20) -> tuple[int, str, str]:
+        return (124 if "restore" in cmd else 17), "", "mocked invalid backup or timeout"
+
+    monkeypatch.setattr(apple_sync_module, "_run_cmd", failed_run_cmd)
+    ok, message = manager.create_ios_backup(compatible, tmp_path / "failed-backup")
+    assert not ok and message == "mocked invalid backup or timeout"
+    ok, message = manager.restore_ios_backup(compatible, restore_source)
+    assert not ok and message == "mocked invalid backup or timeout"
+
+
+def test_dcim_import_is_gated_and_uses_ifuse_mount_only(tmp_path: Path, monkeypatch) -> None:
+    manager = AppleDeviceManager(Database(tmp_path / "dcim-guards.db"))
+    unpaired = AppleDevice(
+        "TEST-UNPAIRED-DCIM",
+        "Unpaired iPhone",
+        "ios_modern",
+        product_version="18.2",
+        paired=False,
+    )
+    blocked_target = tmp_path / "blocked-dcim"
+    ok, count, message = manager.import_dcim_photos(unpaired, blocked_target)
+    assert not ok and count == 0
+    assert "gesperrt" in message
+    assert not blocked_target.exists()
+
+    device_root = tmp_path / "real-device-mount-fixture"
+    camera_dir = device_root / "DCIM" / "100APPLE"
+    camera_dir.mkdir(parents=True)
+    fixture_photo = camera_dir / "IMG_0042.JPG"
+    fixture_photo.write_bytes(b"unit-test-jpeg-fixture")
+    _mock_ifuse_mount(monkeypatch, device_root)
+
+    paired = AppleDevice(
+        "TEST-PAIRED-DCIM",
+        "Paired iPhone",
+        "ios_modern",
+        product_version="18.2",
+        paired=True,
+    )
+    destination = tmp_path / "imported-photos"
+    ok, count, message = manager.import_dcim_photos(paired, destination)
+    assert ok and count == 1
+    assert (destination / fixture_photo.name).read_bytes() == fixture_photo.read_bytes()
+    assert "1 Fotos/Videos" in message
+
+
 def test_podcast_station_crud_filters_unplayed_and_limits(tmp_path: Path) -> None:
     db = Database(tmp_path / "stations.db")
     show_a = db.upsert_podcast({"feed_url": "https://example.org/a.xml", "title": "Show A"})
@@ -730,10 +912,10 @@ def test_smart_playlist_sidebar_uses_one_track_snapshot(tmp_path: Path, monkeypa
 
 
 @requires_qt
-def test_device_panel_persists_empty_selected_podcast_mode(tmp_path: Path) -> None:
+def test_device_panel_persists_empty_selected_podcast_mode(tmp_path: Path, monkeypatch) -> None:
     import json
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
     from tunesync.core.i18n import set_language
     from tunesync.ui.device_panel import DeviceSummaryPanel
 
@@ -742,16 +924,39 @@ def test_device_panel_persists_empty_selected_podcast_mode(tmp_path: Path) -> No
     db = Database(tmp_path / "device-selection-ui.db")
     db.upsert_podcast({"feed_url": "https://example.org/ui-selection.xml", "title": "UI Cast"})
     panel = DeviceSummaryPanel(db, AppleDeviceManager(db))
-    device = AppleDevice(udid="SIM-EMPTY-SELECTION", name="Test iPhone", device_class="ios_modern")
+    device = AppleDevice(
+        udid="TEST-EMPTY-SELECTION",
+        name="Test iPhone",
+        device_class="ios_modern",
+        product_version="18.2",
+        paired=True,
+    )
     panel.load_device(device)
 
+    assert panel.bak_create_btn.isEnabled()
+    assert panel.bak_restore_btn.isEnabled()
+    assert "Sync-Sperrdatei" in panel.backup_access_note_lbl.text()
+    assert "Kein Backup oder Restore" in panel.sync_now_btn.toolTip()
+    assert "Medien" in panel.auto_sync_chk.text()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args, **_kwargs: str(tmp_path / "backup-target"))
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.No,
+    )
+    monkeypatch.setattr(
+        panel.sync_mgr,
+        "create_ios_backup",
+        lambda *_args, **_kwargs: pytest.fail("Backup must not start after the user declines the warning"),
+    )
+    panel._run_backup()
     assert panel.capacity_lbl.text() == "Nicht gemeldet"
     assert panel.segmented_bar._segments[0][0] == "Speicherbelegung unbekannt"
     assert panel.all_podcasts_chk.isChecked()
     assert panel.podcasts_list.count() == 1
 
     capacity_only = AppleDevice(
-        udid="SIM-CAPACITY-ONLY",
+        udid="TEST-CAPACITY-ONLY",
         name="Capacity-only iPhone",
         device_class="ios_modern",
         total_bytes=8 * 1024**3,
@@ -761,6 +966,10 @@ def test_device_panel_persists_empty_selected_podcast_mode(tmp_path: Path) -> No
     panel.load_device(capacity_only)
     assert panel.capacity_lbl.text() == "8 GB"
     assert panel.segmented_bar._segments[0][0] == "Freier Speicher nicht gemeldet"
+    assert not panel.bak_create_btn.isEnabled()
+    assert not panel.bak_restore_btn.isEnabled()
+    assert panel.backup_access_note_lbl.isHidden()
+    assert "Version" in panel.bak_create_btn.toolTip()
     legacy = AppleDevice(
         udid="LEGACY-TOUCH-UI",
         name="Old iPod touch",
@@ -771,6 +980,11 @@ def test_device_panel_persists_empty_selected_podcast_mode(tmp_path: Path) -> No
     panel.load_device(legacy)
     assert not panel.sync_now_btn.isEnabled()
     assert not panel.pair_btn.isEnabled()
+    assert not panel.bak_create_btn.isEnabled()
+    assert not panel.bak_restore_btn.isEnabled()
+    assert not panel.dcim_import_btn.isEnabled()
+    assert "Sicherung/Wiederherstellung für den iPod touch" in panel.latest_backup_lbl.text()
+    assert "keine Kamera" in panel.dcim_import_btn.toolTip()
     assert panel.sync_status_lbl.text() == "Schreib-Sync gesperrt (nicht geprüft)"
     assert "nicht validiert" in panel.sync_status_lbl.toolTip().lower()
     unknown = AppleDevice(
@@ -796,14 +1010,15 @@ def test_device_panel_persists_empty_selected_podcast_mode(tmp_path: Path) -> No
 
 
 @requires_qt
-def test_library_import_worker_updates_the_library(tmp_path: Path) -> None:
+def test_library_import_worker_updates_the_library(tmp_path: Path, monkeypatch) -> None:
     import time
     from PyQt6.QtWidgets import QApplication
     from tunesync.ui.main_window import TuneSyncMainWindow
 
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "async-import.db")
-    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    window = TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, window)
     media = tmp_path / "async-import.mp3"
     media.write_bytes(b"not-a-valid-mp3-but-readable-as-a-file")
@@ -823,7 +1038,7 @@ def test_library_import_worker_updates_the_library(tmp_path: Path) -> None:
 
 
 @requires_qt
-def test_close_to_tray_preference_controls_window_close(tmp_path: Path) -> None:
+def test_close_to_tray_preference_controls_window_close(tmp_path: Path, monkeypatch) -> None:
     from PyQt6.QtWidgets import QApplication
     from tunesync.ui.main_window import TuneSyncMainWindow
 
@@ -837,7 +1052,8 @@ def test_close_to_tray_preference_controls_window_close(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "tray-preference.db")
     db.set_setting("close_to_tray", "1")
-    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    window = TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, window)
     tray = _FakeTray()
     window.tray_icon = tray
@@ -861,7 +1077,8 @@ def test_quit_cancels_queued_downloads_after_confirmation(tmp_path: Path, monkey
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "quit-downloads.db")
     db.set_setting("close_to_tray", "0")
-    window = main_window_module.TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    window = main_window_module.TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, window)
     job = DownloadJob(21, "Queued", "Show", 5, "queued")
     window.download_mgr._jobs[job.episode_id] = job
@@ -891,10 +1108,11 @@ def test_global_auto_sync_setting_gates_device_connect_sync(tmp_path: Path, monk
     db = Database(tmp_path / "global-auto-sync.db")
     db.set_setting("auto_sync_devices", "0")
     db.set_setting("close_to_tray", "0")
-    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    window = TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, window)
     device = AppleDevice(
-        udid="SIM-AUTO-SYNC-GATE",
+        udid="TEST-AUTO-SYNC-GATE",
         name="Sync Gate iPhone",
         device_class="ios_modern",
         paired=True,
@@ -1043,7 +1261,7 @@ def test_v12_smart_playlists_and_tag_editor_id3_roundtrip(tmp_path: Path) -> Non
     assert pls[smart_id]["track_count"] == 1
 
 
-def test_v12_two_way_status_sync_vlc_sqlite_and_deleted_episode(tmp_path: Path) -> None:
+def test_v12_two_way_status_sync_vlc_sqlite_and_deleted_episode(tmp_path: Path, monkeypatch) -> None:
     import sqlite3
 
     db = Database(tmp_path / "twoway.db")
@@ -1076,18 +1294,19 @@ def test_v12_two_way_status_sync_vlc_sqlite_and_deleted_episode(tmp_path: Path) 
     sub = pod_engine.subscribe(str(rss), auto_download=True, keep_rule="all", download_latest_count=2)
 
     afc_dir = tmp_path / "iphone_twoway_afc"
+    _mock_ifuse_mount(monkeypatch, afc_dir)
     dev = AppleDevice(
-        udid="SIM-TWOWAY-IPHONE",
+        udid="TEST-TWOWAY-IPHONE",
         name="ZweiWege iPhone",
         device_class="ios_modern",
-        mount_point=str(afc_dir),
+        paired=True,
     )
     db.get_or_create_device_profile(dev.udid, dev.name, "ios_modern")
 
-    # 1. Erster Sync: Song + beide ungespielte Podcast-Episoden landen auf dem iPhone
+    # 1. Erster Sync: Song + beide ungespielte Podcast-Episoden landen im mockbaren ifuse-Ziel
     r1 = sync_mgr.sync_device(dev)
     assert r1["copied"] == 3
-    sync_root = Path(r1["target_path"])
+    sync_root = afc_dir / "org.videolan.vlc-ios" / "TuneSync"
     synced_pod_files = sorted(sync_root.joinpath("Podcasts").rglob("*.mp3"))
     assert len(synced_pod_files) == 2
 
@@ -1119,9 +1338,10 @@ def test_v12_two_way_status_sync_vlc_sqlite_and_deleted_episode(tmp_path: Path) 
 
 
 @requires_qt
-def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> None:
+def test_v12_player_eq_speed_and_column_browser(tmp_path: Path, monkeypatch) -> None:
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QApplication
+    from tunesync.core import apple_sync as apple_sync_module
     from tunesync.core.player import ITUNES_EQ_PRESETS, AudioPlayerBackend
     from tunesync.ui.equalizer_dialog import EqualizerDialog
     from tunesync.ui.main_window import TuneSyncMainWindow
@@ -1160,10 +1380,13 @@ def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> N
     af = player.build_ffmpeg_audio_filter()
     assert "equalizer=" in af and "atempo=1.50" in af
 
-    win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    monkeypatch.setattr(apple_sync_module.AppleDeviceManager, "_detect_ios_devices", lambda _self: [])
+    monkeypatch.setattr(apple_sync_module.AppleDeviceManager, "_detect_classic_ipods", lambda _self: [])
+    win = TuneSyncMainWindow(db=db)
     win.show()
     app.processEvents()
     _wait_for_device_scan(app, win)
+    assert win._devices_by_udid == {}
 
     win.tracks_table.sortItems(3, Qt.SortOrder.DescendingOrder)
     app.processEvents()
@@ -1200,20 +1423,11 @@ def test_v12_player_eq_speed_column_browser_and_dcim_backup(tmp_path: Path) -> N
     assert len(eq_dlg.current_gains()) == 10
     eq_dlg.close()
 
-    # DCIM-Import & Backup-Restore im Simulationsmodus prüfen
-    sim_dev = list(win._devices_by_udid.values())[0]
-    ok_dcim, cnt_dcim, _ = win.sync_mgr.import_dcim_photos(sim_dev, tmp_path / "dcim_out")
-    assert ok_dcim and cnt_dcim >= 1
-    ok_bak, _ = win.sync_mgr.create_ios_backup(sim_dev.udid, tmp_path / "bak_dir")
-    assert ok_bak
-    ok_res, _ = win.sync_mgr.restore_ios_backup(sim_dev.udid, tmp_path / "bak_dir")
-    assert ok_res
-
     win.close()
 
 
 @requires_qt
-def test_podcast_station_navigation_shows_filtered_episodes(tmp_path: Path) -> None:
+def test_podcast_station_navigation_shows_filtered_episodes(tmp_path: Path, monkeypatch) -> None:
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QApplication
     from tunesync.core.i18n import set_language
@@ -1235,7 +1449,8 @@ def test_podcast_station_navigation_shows_filtered_episodes(tmp_path: Path) -> N
     db.mark_episode_played(played_id, True)
     station_id = db.create_podcast_station("UI Station", [podcast_id], only_unplayed=True, max_episodes=1)
 
-    window = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    window = TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, window)
     window.reload_sidebar()
     station_item = None
@@ -1280,7 +1495,8 @@ def test_up_next_queue_shuffle_repeat_and_reorder(tmp_path: Path, monkeypatch) -
             }
         )
     tracks = db.list_tracks()
-    window = main_window_module.TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    window = main_window_module.TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, window)
     entries = [window._track_queue_entry(track) for track in tracks]
     window._play_queue = entries
@@ -1391,14 +1607,15 @@ def test_device_illustrations_follow_apple_product_type() -> None:
 
 
 @requires_qt
-def test_v20_self_explanatory_icon_ui(tmp_path: Path) -> None:
+def test_v20_self_explanatory_icon_ui(tmp_path: Path, monkeypatch) -> None:
     """Toolbar bleibt icon-first; die Geräteansicht beschriftet zentrale Sync-Steuerelemente."""
     from PyQt6.QtWidgets import QApplication
     from tunesync.ui.main_window import TuneSyncMainWindow
 
     app = QApplication.instance() or QApplication([])
     db = Database(tmp_path / "v20.db")
-    win = TuneSyncMainWindow(db=db, enable_demo_device=False)
+    _disable_device_discovery(monkeypatch)
+    win = TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, win)
     assert win.eq_btn.text() == ""
     assert win.mini_btn.text() == ""
@@ -1556,7 +1773,8 @@ def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Pat
     app = QApplication.instance() or QApplication([])
     set_language("de")
     db.set_setting("ui_language", "de")
-    win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    _disable_device_discovery(monkeypatch)
+    win = TuneSyncMainWindow(db=db)
     _wait_for_device_scan(app, win)
     assert win.tracks_table.alternatingRowColors() is True
     assert win.episodes_table.alternatingRowColors() is True
@@ -1572,8 +1790,9 @@ def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Pat
     children_de = [lib_root.child(i).text(0) for i in range(lib_root.childCount())]
     assert children_de[:4] == ["Musik", "Filme & Videos", "Hörbücher", "Podcasts"]
 
-    # Geräte-Panel hat 6 gleichberechtigte iTunes-Tabs (Summary, Music, Movies, Audiobooks, Podcasts, System)
+    # Geräte-Panel hat 6 gleichberechtigte iTunes-inspirierte Tabs; Qt-Mnemonics dürfen sichtbare '&' nicht verschlucken.
     assert win.device_page.tabs.count() == 6
+    assert win.device_page.tabs.tabText(2) == "Filme && Videos"
 
     # Live-Umschaltung auf Englisch prüfen
     db.set_setting("ui_language", "en")
@@ -1584,6 +1803,7 @@ def test_v21_bilingual_zebra_itunes_hierarchy_and_metadata_fetcher(tmp_path: Pat
     assert win.sidebar.topLevelItem(0).text(0) == "LIBRARY"
     children_en = [win.sidebar.topLevelItem(0).child(i).text(0) for i in range(4)]
     assert children_en == ["Music", "Movies & Videos", "Audiobooks", "Podcasts"]
+    assert win.device_page.tabs.tabText(2) == "Movies && Videos"
 
     sdlg = SettingsDialog(db, win)
     assert sdlg.tmdb_edit.text() == "test_tmdb_v3_key"
@@ -1656,11 +1876,25 @@ def test_v22_itunes_device_summary_multicover_multilang_and_accessibility_audit(
     fp = tmp_path / "m.mp4"; fp.write_bytes(b"MP4")
     tid = db.upsert_track({"file_path": str(fp), "title": "Inception", "media_kind": "video"})
 
-    win = TuneSyncMainWindow(db=db, enable_demo_device=True)
+    _disable_device_discovery(monkeypatch)
+    win = TuneSyncMainWindow(db=db)
     win.resize(1260, 780)
     win.show()
     _wait_for_device_scan(app, win)
-    dev = list(win._devices_by_udid.values())[0]
+    dev = AppleDevice(
+        udid="TEST-UI-DEVICE",
+        name="Test iPhone",
+        device_class="ios_modern",
+        model_name="iPhone15,2",
+        product_version="18.2",
+        battery_percent=84,
+        battery_charging=True,
+        external_power_connected=True,
+        total_bytes=256 * 1024**3,
+        free_bytes=142 * 1024**3,
+        paired=True,
+        storage_available_known=True,
+    )
     win.device_page.load_device(dev)
     win.stack.setCurrentWidget(win.device_page)
     app.processEvents()
