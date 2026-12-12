@@ -171,6 +171,30 @@
         }
       ]
     },
+    {
+      "name": "rustunes",
+      "buildsystem": "simple",
+      "only-arches": [
+        "x86_64"
+      ],
+      "build-commands": [
+        "install -Dm755 rustunes ${FLATPAK_DEST}/bin/rustunes",
+        "install -Dm644 -t ${FLATPAK_DEST}/share/licenses/rustunes LICENSE THIRD-PARTY-LICENSES.txt ACKNOWLEDGEMENTS.md"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://github.com/fbiba/rustunes/releases/download/v0.4.0/rustunes-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "b6e4b4ea6c001dc750b3b0ea56d7163460209f58740377fe97a7c9b825d3859a",
+          "x-checker-data": {
+            "type": "json",
+            "url": "https://api.github.com/repos/fbiba/rustunes/releases/latest",
+            "version-query": ".tag_name | sub(\"^v\"; \"\")",
+            "url-query": ".assets[].browser_download_url | select(endswith(\"x86_64-unknown-linux-gnu.tar.gz\"))"
+          }
+        }
+      ]
+    },
     "flatpak/python3-dependencies.json",
     {
       "name": "tunesync",
@@ -179,7 +203,8 @@
         "pip3 install --verbose --exists-action=i --no-index --find-links=\"file://${PWD}\" --prefix=${FLATPAK_DEST} --no-build-isolation --no-deps .",
         "install -Dm644 flatpak/io.github.PeWieser.TuneSync.desktop ${FLATPAK_DEST}/share/applications/io.github.PeWieser.TuneSync.desktop",
         "install -Dm644 flatpak/io.github.PeWieser.TuneSync.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.PeWieser.TuneSync.metainfo.xml",
-        "install -Dm644 flatpak/io.github.PeWieser.TuneSync.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.PeWieser.TuneSync.svg"
+        "install -Dm644 flatpak/io.github.PeWieser.TuneSync.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.PeWieser.TuneSync.svg",
+        "install -Dm755 tools/device_probe.py ${FLATPAK_DEST}/bin/tunesync-device-probe"
       ],
       "sources": [
         {
