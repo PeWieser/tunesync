@@ -1,0 +1,8 @@
+.devices .inventory .actions {justify-content:space-between;flex-wrap:wrap;margin-bottom:12px}
+.devices .inventory h3 {margin:0}
+.devices .inventory select {max-width:48%}
+.devices .inventory ul {margin:0;padding:0}
+.devices .inventory li {display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 98px 68px 104px;gap:10px;min-height:58px;border-top:1px solid var(--rule);font-variant-numeric:tabular-nums}
+.devices .inventory li>small:last-child {text-align:right}
+.devices .inventory-error {color:var(--highlight)}
+@media(max-width:940px){.devices .inventory li{grid-template-columns:minmax(0,1fr) 68px 104px}.devices .inventory li>small:first-of-type{display:none}}
