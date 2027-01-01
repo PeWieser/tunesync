@@ -16,16 +16,22 @@ Jeden abgeschlossenen Schritt auf dem Branch sichern. Keine echten Backups, Ger�
 | `2146fbb` | Separater Bauweg für ein WebEngine-Testbundle; Standard-Build und alte Widget-Tests bleiben erhalten. |
 | `e312049` | Prüfwerte der ZIPs und bereinigte Gerätebefunde gesichert. Keine Roharchive. |
 | `f2e0499` | Probe v3: `iPod1,1` mit iOS 3.1.3, **iTunesCDB mit Hash58** laut Anleitung. Referenz und tatsächliche AFC-Daten strikt getrennt. Keine Schreibfreigabe. |
+| `ce4be8b` / `5312ee7` | Layout der React-Vorlage: lokale Inter-Schrift mit Lizenz, Menüleiste, Medienwahl links, Navigation vor/zurück, sortierbare Spalten, Player unten mit Warteschlange und Songtext. Keine Beispielmedien. |
 
-**Verifiziert:** 67 Python-Tests bis `f2e0499`. Zuvor TypeScript, Vite, Python-Wheel, Validator des Basismanifests und Vorbereitung des Web-Flatpaks. Keine Hardwareabnahme. Der reguläre CI-Build verwendet noch die Widget-Oberfläche.
+**Verifiziert bis `5312ee7`:** TypeScript, Vite, eingebettete Schrift und Lizenz, 67 Python-Tests, Validator des Basismanifests und Vorbereitung des Web-Flatpaks. Das Wheel wurde vor der Layoutänderung geprüft. Keine Abnahme von Hardware, WebEngine-Fenster, Audio oder Flatpak-Laufzeit. Der reguläre CI-Build verwendet noch die Widget-Oberfläche.
+
+## WebShell bedienen
+
+- „Ablage“ → Dateien oder Ordner hinzufügen, Playlist erstellen oder Podcast abonnieren. Die App liest die Mediathek aus SQLite. Eine leere Mediathek zeigt keine Beispieltitel.
+- Medienart links wählen, mit den Pfeilen zwischen Ansichten wechseln. „Bearbeiten“ → alle Titel auswählen bezieht sich auf die sichtbare Liste, **nicht** auf die Geräteauswahl.
+- Spaltenkopf anklicken: aufsteigend, absteigend, ursprüngliche Reihenfolge. Die Wiedergabe startet in der angezeigten Reihenfolge. In der Warteschlange unten rechts lässt sich ein anderer Titel anspielen. Das Mikrofon zeigt vorhandenen Songtext an.
 
 ## Nächste Schritte
 
-1. Deutsche React-Gestaltung aus dem Original übernehmen, ohne simulierte Inhalte. Python, Qt WebEngine, SQLite und Flatpak bleiben; kein Electron oder Tauri. Alte Oberfläche erst nach Abnahme ablösen.
-2. Lesenden Export aus `ipod-sync` anbinden. Die von `tests/helpers.ts` erwarteten Backups fehlen im ZIP. Kein Upload persönlicher Backups.
-3. iPhone 6s iOS 15.8.8: ATC nur vorbereitet. Für das SE 3 ist ein zusätzlicher Metadatensatz dokumentiert, aber keine erfolgreiche Audioübertragung. [Gerätematrix](reference/INFO-ITUNES-KLON-FUER-KI.md).
-4. Vollabgleich mit Live-Inventar, Eigentumsprüfung, Vorschau, Backup-Angebot und Bestätigung. Der bisherige Sync kann nicht protokollierte Dateien löschen: nicht automatisch aus der WebShell starten. Restore auf einem Testgerät prüfen.
-5. WebEngine-Flatpak unter Linux, reproduzierbaren CI-Build und übrige Funktionen einschließlich Mini-Player, Metadaten, EQ und Podcast-Verwaltung abschließen. Weitere Phasen siehe PLAN.md. Apple-ID-Podcast-Abgleich zuletzt.
+1. Lesenden Export aus `ipod-sync` anbinden. Die von `tests/helpers.ts` erwarteten Backups fehlen im ZIP. Kein Upload persönlicher Backups.
+2. iPhone 6s iOS 15.8.8: ATC nur vorbereitet. Für das SE 3 ist ein zusätzlicher Metadatensatz dokumentiert, aber keine erfolgreiche Audioübertragung. [Gerätematrix](reference/INFO-ITUNES-KLON-FUER-KI.md).
+3. Vollabgleich mit Live-Inventar, Eigentumsprüfung, Vorschau, Backup-Angebot und Bestätigung. Der bisherige Sync kann nicht protokollierte Dateien löschen: nicht automatisch aus der WebShell starten. Restore auf einem Testgerät prüfen.
+4. WebEngine-Flatpak unter Linux, reproduzierbaren CI-Build und übrige Funktionen einschließlich Mini-Player, Metadaten, EQ und Podcast-Verwaltung abschließen. Weitere Phasen siehe PLAN.md. Apple-ID-Podcast-Abgleich zuletzt.
 
 ## Lesende Geräteprobe
 
