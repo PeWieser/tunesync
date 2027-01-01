@@ -32,30 +32,31 @@ Podcasts (Abos, Downloads, Stationen, OPML), Geräteansicht mit Tabs, Backup/Res
 
 | Gerätefamilie | iTunes-Mechanismus | Weg in TuneSync | Priorität |
 |---|---|---|---|
-| **iPod touch 1G (iPod1,1, iOS 3.1.3)** | Gerätebefund aus der Originalanleitung maßgeblich, nicht allein OS-Version oder DBVersion | Nur lesende Diagnose, bis Quellcode, Tests und Hardwarebefund abgeglichen sind | **hoch** |
+| **iPod touch 1G (iPod1,1, iOS 3.1.3)** | **iTunesCDB mit Hash58**, zusätzlich `iTunes Library.itlp` laut [Originalbefund](reference/INFO-ITUNES-KLON-FUER-KI.md) | Nur lesen, keine Schreibfreigabe | **hoch** |
 | iPhone 2G/3G/3GS, iPod touch 2G/3G mit iPhone OS 1–3 | Datenbankformat je Generation prüfen | libgpod über AFC prüfen | hoch |
 | iPod 1G–5.5G, mini, photo, nano 1G/2G, shuffle 1G/2G | iTunesDB/iTunesSD ohne Prüfsumme | libgpod | mittel |
 | iPod classic 6G/7G, nano 3G/4G | iTunesDB + hash58 | libgpod | mittel |
 | iPod nano 5G | hash72 (braucht einmal von iTunes signierte DB) | libgpod | mittel |
 | iPod shuffle 3G/4G | iTunesSD (neu) + VoiceOver | libgpod + freie Sprachausgabe | mittel |
 | iPod nano 6G/7G, Geräte mit iOS 4 | hashAB | libgpod, nur mit vom Nutzer bereitgestellter Hash-Bibliothek (E2) | niedrig |
-| **iPhone/iPad/iPod touch ab iOS 26** | Apple-Syncprotokoll (ATC) mit Grappa-Signatur | **rustunes** (nativer Musik-Sync) | hoch |
+| **iPhone/iPad/iPod touch ab iOS 26** | Apple-Syncprotokoll (ATC) mit Grappa-Signatur | **rustunes** als Kandidat für Musik; Hardwareabnahme offen | hoch |
 | **iPhone/iPad/iPod touch mit iOS 5–25** | Unterstützung versionsabhängig | App-Dateifreigabe; nativen Weg für iOS 15 separat prüfen | hoch (Testgerät: iPhone 6s, iOS 15.8.8) |
 | Apple TV 1G, Motorola-iTunes-Handys | eigene Protokolle | ausgeschlossen | – |
 
 ### 2.1 rustunes (Entscheidung E1)
 
 [`fbiba/rustunes`](https://github.com/fbiba/rustunes) (MIT, Rust) ist eine unabhängige
-Nachimplementierung von Apples Syncprotokoll einschließlich der Grappa-Signatur. Es schreibt
-Titel mit Tags, Sortiernamen, Gapless-Daten und Cover in die native Musik-App, über USB oder WLAN,
-prüft jede Änderung durch Rücklesen und ist unterbrechungssicher (Journal).
+Nachimplementierung von Apples Syncprotokoll einschließlich der Grappa-Signatur. Das Projekt
+beschreibt Titel mit Tags, Sortiernamen, Gapless-Daten und Cover, USB oder WLAN,
+Rücklesen und ein Journal. Das ist kein Nachweis für die Testgeräte von TuneSync.
 
 Grenzen, die den Plan bestimmen:
 
 - **Version 0.4.0 ist erst ab iOS 26 freigegeben.** Sie verweigert Musikdatenbanken mit einer
-  Schemaversion unter 2350000. Das iPhone 6s endet bei iOS 15. Den vom Projektinhaber
-  angekündigten ATC-Pfad für 15.8.8 anhand des Quellcodes und seiner Tests prüfen. Weder eine
-  Erweiterung von rustunes noch ein alternativer Weg sind bisher für TuneSync bestätigt.
+  Schemaversion unter 2350000. Das iPhone 6s mit iOS 15.8.8 (Schema 1950040 laut Anleitung)
+  fällt nicht darunter. Der separate ATC-Pfad in `ipod-sync` ist für dieses Gerät nur vorbereitet.
+  Beim SE 3 dokumentiert Abschnitt 22 einen Metadateneintrag, aber keine Audioübertragung.
+  Abnahme erst nach Rücklesen und Wiedergabe in der Musik-App.
 - **Nur Musik:** keine Playlists, Videos, Podcasts oder Hörbücher. Diese laufen weiter über die
   App-Dateifreigabe, bis rustunes (oder eine Erweiterung) sie kann.
 - Das Telefon muss einmal synchronisiert oder mit `rustunes init` vorbereitet sein.
@@ -70,11 +71,14 @@ einer Flathub-Einreichung als Build aus dem Quellcode (Rust-SDK-Erweiterung, ven
 
 ### 2.2 iPod touch 1G mit iOS 3.1.3 (Entscheidung E7, hohe Priorität)
 
-- Die frühere Aussage, iPhone OS 3 erfordere auf diesem Gerät zwingend hash72 und einen vorherigen
-  iTunes-Sync, ist zurückgezogen. Die Geräteprobe trennt die gelesenen Daten vom geplanten Syncweg.
-- Original `INFO-ITUNES-KLON-FUER-KI.md`, `ipod-sync`-Tests und anonymisierte Referenzdaten
-  abgleichen. Kein Schreibzugriff allein aufgrund einer Versionsnummer oder einer generischen Tabelle.
-- Kopplung und Lockdown auf dem Testgerät prüfen. Alte und moderne iOS-Geräte nicht gleich behandeln.
+- Anleitung §2 und README nennen `iTunes_Control/iTunes/iTunesCDB` mit **Hash58** auf `iPod1,1`.
+  Der Eintrag hash72 für den nano 5G gilt nicht für dieses Referenzgerät.
+- `src/ipodtool.c` liest mit `itdb_parse`; die Integrationstests prüfen den Export und die
+  Playlist-Zuordnung, nicht das Prüfsummenverfahren. Die benötigten Backups fehlen im Archiv.
+  Die Probe v3 gibt `referenz_datenbank` und `referenz_pruefsumme` nur für dieses Modell mit
+  dieser Version aus. Tatsächliche Messwerte stehen separat in `afc.datenbank_kopf`.
+- Kopplung, Lockdown und normales AFC auf dem Testgerät prüfen. Kein AFC2 voraussetzen.
+  Geräteinventar getrennt von der lokalen Mediathek halten. Keine Schreibfreigabe aus der Referenz.
 - Für Backups vor iOS 4 kommt das alte mobilebackup-Protokoll infrage. `idevicebackup2` bleibt gesperrt.
 
 ### 2.3 Vollständiger Abgleich und Wiederherstellung (E9)
@@ -91,7 +95,7 @@ kein Firmware-Flash.
 
 ## 3. Bewusst ausgeschlossen (an Apple gebunden)
 
-iTunes Store, Apple Music, „Für dich“, „Entdecken“, Apple-Radio, iCloud-Musikmediathek,
+iTunes Store, Apple Music, „Für dich“, „Entdecken“, Radio, iCloud-Musikmediathek,
 iTunes Match, Genius, Privatfreigabe, Computer autorisieren, DRM-geschützte Käufe abspielen,
 iPod-Firmware wiederherstellen (stattdessen „Formatieren und neu einrichten“), Apple-Markenzeichen
 und Original-Icons (die Optik wird nachempfunden, nicht kopiert).
@@ -106,10 +110,9 @@ Die deutsche React-Vorlage des Projektinhabers bestimmt das Layout. Keine simuli
 Käufe, Konten, Geräte oder Fortschrittsmeldungen; eine leere Datenbank ergibt eine leere Ansicht.
 
 - Menüleiste: Ablage, Bearbeiten, Titel, Darstellung, Steuerung, Gerät, Hilfe.
-- Kompaktes Display oben: Wiedergabetasten und Lautstärke links; Cover, Titel/Interpret/Album,
-  Fortschritt, Zufall/Wiederholen in der Mitte; „Als Nächstes“, AirPlay und Suche rechts.
-- Medienauswahl (Musik, Filme, TV-Sendungen, Podcasts, Hörbücher, Töne, Internetradio),
-  Tabs „Mediathek“ und „Geräte“.
+- Durchgehender Player unten wie im [Prototyp](reference/README.md): Cover, Titel und Interpret
+  links, Transport und Fortschritt in der Mitte, Lautstärke und „Als Nächstes“ rechts.
+- Medienauswahl (Musik, Filme, TV-Sendungen, Podcasts, Hörbücher) links, Suche über dem Inhalt.
 - Anpassbare Seitenleiste (Mediathek, Geräte mit Auswerfen und Fortschritt, Playlists mit Ordnern).
 - Ansichten: Titelliste (Spalten frei wählbar, „Darstellungsoptionen“ Strg+J), aufklappbares
   Albenraster mit Coverfarben, Interpreten/Genres/Komponisten, Spaltenbrowser, **Cover Flow**.
@@ -152,10 +155,10 @@ Zwei Spuren laufen parallel, weil Gerätearbeit auf Hardwaretests des Projektinh
 | 0 – Analyse & Geräteprobe | G | Lesende Geräteprobe (`tunesync-device-probe`), rustunes im Flatpak, libgpod-Build im Flatpak, Probeberichte beider Testgeräte | Probeberichte von iPod touch 1G und iPhone 6s liegen vor; Gerätematrix bestätigt |
 | 1 – Fundament | A | Code aufteilen, DB v3 mit Migration, WebShell, Geräte-Backend-Schnittstelle, Design-Tokens | Bestandsdaten verlustfrei migriert, alle Tests grün |
 | 2 – iPod touch 1G & alte iOS-Geräte | G | Gerätespezifischer Sync von Musik/Playlists/Cover/Podcasts/Videos, Rückübernahme von Wiedergaben/Wertungen, Backup prüfen | Titel erscheinen in der iPod-App des iPod touch 1G |
-| 3 – Nativer iPhone-Sync | G | rustunes-Anbindung (iOS 26+), iOS 15 mit dem iPhone 6s gesondert prüfen, Fallback App-Dateifreigabe | Musik erscheint in der Musik-App des iPhone 6s |
+| 3 – Nativer iPhone-Sync | G | rustunes-Anbindung (iOS 26+), iOS 15 mit dem iPhone 6s gesondert prüfen, Fallback App-Dateifreigabe | Musik ist in der Musik-App des iPhone 6s abspielbar |
 | 4 – iTunes-12-Oberfläche | A | Fenster, Display, Seitenleiste, alle Ansichten inkl. Cover Flow, Menüs, Kürzel, Infofenster, Einstellungen, hell/dunkel | Bildvergleich mit Vorlage in allen Hauptansichten |
 | 5 – Wiedergabe | A | libmpv, Video, EQ-Voreinstellungen + EQ pro Titel, Sound Check, Gapless, Überblenden, Visualizer, Mini-/Vollbild-Player, MPRIS | Live-EQ ohne Aussetzer, Alben ohne Lücken |
-| 6 – Mediathek | A | Mediathek-Ordner, automatisch sortieren, zusammenführen, überwachter Ordner, Konvertieren, CD-Import (MusicBrainz), CD brennen, Duplikate, iTunes-Mediathek importieren/exportieren, Internetradio | Echte iTunes-Mediathek vollständig importiert |
+| 6 – Mediathek | A | Mediathek-Ordner, automatisch sortieren, zusammenführen, überwachter Ordner, Konvertieren, CD-Import (MusicBrainz), CD brennen, Duplikate, iTunes-Mediathek importieren/exportieren | Echte iTunes-Mediathek vollständig importiert |
 | 7 – Klassische iPods | G | Alle iPod-Modelle aus der Matrix, manuelle Verwaltung, Notizen/Kontakte/Kalender, Festplattenmodus, Formatieren, VoiceOver (shuffle) | Testgeräte zeigen Inhalte in der Apple-Firmware |
 | 8 – iOS-Gerätedienste | G | Backups vollständig (Verschlüsselung, Verwaltung, automatisch), Restore, Dateifreigabe, „Auf meinem Gerät“, Kapazitätsvorschau, Info-Tab (falls machbar) | Backup/Restore auf echter Testhardware geprüft |
 | 9 – Podcasts & Hörbücher | A | iTunes-Stil, Abo-Import aus iPhone-Backup, Kindersicherung, Barrierefreiheit | Abnahme durch den Projektinhaber |
@@ -179,7 +182,7 @@ Zwei Spuren laufen parallel, weil Gerätearbeit auf Hardwaretests des Projektinh
 
 - Keine Hardware in der Entwicklungsumgebung; Gerätefunktionen gelten erst nach Tests des
   Projektinhabers als geprüft.
-- Nativer Sync für iOS 15 und das Datenbankformat für den iPod touch 1G sind gesondert zu prüfen.
+- Nativer Sync für iOS 15 und Schreibzugriff auf den iPod touch 1G sind gesondert zu prüfen.
 - libgpod wird seit 2013 nicht gepflegt (Patches, eigener Prozess, Referenzdateien).
 - Flathub kann rustunes oder `--device=all` ablehnen; eigenes Repository bleibt.
 - Der Gesamtumfang umfasst viele Wochen Arbeit.
