@@ -25,3 +25,7 @@ debian-build/
 *.swp
 
 google_drive/
+
+# Lokale WebEngine-Oberfläche
+web/node_modules/
+tunesync/ui/web/
