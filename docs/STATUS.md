@@ -1,65 +1,40 @@
 # Status: TuneSync 3.0 (Branch `feature/itunes-parity`)
 
-Übergabedatei für die Arbeit am Plan in [PLAN.md](PLAN.md). Wird bei jedem Schritt aktualisiert.
+Übergabe für [PR #10](https://github.com/PeWieser/tunesync/pull/10) und [PLAN.md](PLAN.md).
+Maßgeblich sind die Dateien auf diesem Branch, nicht ein temporärer Klon. Jeden abgeschlossenen Schritt hier sichern.
 
 ## Aktueller Stand
 
-**Phase 0 – Analyse & Geräteprobe: begonnen.**
+- **Phase 0 (`bb8a7c9`):** lesende Geräteprobe samt Tests, Probe-Kommando und rustunes 0.4.0 (nur x86_64) im Manifest. Bundle und Hardware noch nicht abgenommen.
+- **App:** Der frühere lokale Entwurf `68ab0c3` wurde nicht gepusht und ist nach dem Reset nicht verfügbar. Kein Patch oder ZIP ist im Repository vorausgesetzt. Die bisherige Oberfläche und ihre Tests bleiben erhalten, bis die neue Variante einsatzfähig ist.
+- **Benötigte Originale:** `custom-itunes-ui-prototype.zip`, `INFO-ITUNES-KLON-FUER-KI.md` und der angekündigte `ipod-sync`-Quellcode samt Tests. Keine Demo-Medien, personenbezogenen Geräteberichte oder echten Backups einchecken.
 
-| Schritt | Stand |
-|---|---|
-| Analyse von TuneSync 2.4.0 und rustunes 0.4.0 | erledigt (PLAN.md, Abschnitte 1–2) |
-| Lesende Geräteprobe `tools/device_probe.py` mit Tests | erledigt |
-| Probe im Flatpak als `tunesync-device-probe` | erledigt (Manifest) |
-| rustunes 0.4.0 im Flatpak (Release-Binary, nur x86_64) | erledigt (Manifest), Build in CI zu prüfen |
-| libgpod 0.8.3 im Flatpak (Patches für libplist 2.x / libimobiledevice 1.4) | offen |
-| Probebericht iPod touch 1G (iOS 3.1.3) | **wartet auf Projektinhaber** |
-| Probebericht iPhone 6s (iOS 15.8.8) | **wartet auf Projektinhaber** |
+## Entscheidungen und offene Arbeit
 
-## Was der Projektinhaber tun soll
+1. Deutsche React-Oberfläche aus dem Prototyp in Qt WebEngine mit QWebChannel; Python, SQLite und Linux-Flatpak bleiben. Kein Electron/Tauri. Zuerst die Schnittstelle mit echten Daten testen, anschließend die Ansichten anschließen. Keine simulierten Titel, Konten, Käufe, Cloud-, Radio- oder Gerätefunktionen. Leere Mediathek ohne Beispieldaten.
+2. Migration ohne Datenverlust, Mediathek, Playlists, Favoriten, Bewertungen, Hörposition, Import, Wiedergabe, Podcasts, Cover Flow und Gerätestatus. Web-Build ins Python-Paket und in den Offline-Flatpak-Build integrieren, App-Start und CI prüfen.
+3. iPod touch 1G (iOS 3.1.3): Die frühere pauschale hash72-Annahme ist zurückgezogen. Den tatsächlichen Gerätebefund anhand der Originalanleitung und der Tests prüfen, bevor ein Schreibpfad aktiviert wird.
+4. iPhone 6s (iOS 15.8.8): rustunes 0.4.0 gibt diese Version nicht frei. Der angekündigte ATC-Pfad ist noch nicht geprüft oder eingebunden. Bis dahin keine native Unterstützung behaupten.
+5. Vollabgleich und Backup-Restore sind bewusst abweichend von den Add-only-Regeln vorgesehen. Vor Löschungen Änderungen und Zielgerät anzeigen, Backup anbieten und explizit bestätigen lassen. Restore separat bestätigen. Kein automatischer destruktiver Sync beim Anschließen.
+6. Weitere Phasen, Tests und Veröffentlichung siehe PLAN.md. Apple-ID-Podcast-Abgleich zuletzt.
 
-Die Probe liest nur und schreibt nichts auf die Geräte. Seriennummern, IMEI, Gerätenamen und
-Netzwerkadressen werden entfernt.
-
-**Variante A – direkt aus dem Quellbaum (am schnellsten):**
+## Lesende Geräteprobe
 
 ```bash
-sudo apt install usbmuxd libimobiledevice-utils   # Fedora: libimobiledevice-utils, Arch: libimobiledevice
+sudo apt install usbmuxd libimobiledevice-utils
 git clone -b feature/itunes-parity https://github.com/PeWieser/tunesync.git
 cd tunesync
-# Gerät anschließen, entsperren, "Vertrauen" antippen; einmal koppeln:
-idevicepair pair
+# Entsperren und ggf. einmal separat koppeln: idevicepair pair
 python3 tools/device_probe.py
-```
-
-Für das iPhone 6s zusätzlich mit rustunes (liest nur, `device check`):
-
-```bash
-# rustunes-Binary laut https://github.com/fbiba/rustunes#prebuilt-binary-linux-x86_64 installieren, dann:
+# iPhone 6s mit installiertem rustunes: optionaler Verbindungscheck
 python3 tools/device_probe.py --atc-probe
 ```
 
-**Variante B – im Flatpak dieses Branches** (Bundle aus dem CI-Lauf des Entwurfs-PR):
+Alternativ im gebauten Flatpak:
 
 ```bash
 flatpak install --user ./TuneSync-x86_64.flatpak
 flatpak run --command=tunesync-device-probe io.github.PeWieser.TuneSync --atc-probe
 ```
 
-Die Probe legt `~/tunesync-geraetebericht-<Zeit>.json` an. Bitte für **jedes Gerät einzeln**
-ausführen und die JSON-Dateien zurückschicken (z. B. als Kommentar im Pull Request oder im Chat).
-
-Zusatzfrage zum iPod touch 1G: Wurde er früher mit iTunes synchronisiert, und ist die Musik von
-damals noch drauf? (Davon hängt hash72 ab, siehe PLAN.md 2.2.)
-
-## Nächste Schritte
-
-1. CI-Lauf des Entwurfs-PR prüfen (Tests, Manifest, Bundle mit rustunes).
-2. libgpod-Modul mit Patches ins Manifest; `tunesync-gpod-helper` als Grundgerüst.
-3. Parallel Spur A, Phase 1: Migrationsrahmen DB v3 und Aufteilung von `main_window.py`.
-4. Nach Eingang der Probeberichte: Gerätematrix bestätigen, Phase 2 (iPod touch 1G) und
-   Phase 3 (iPhone 6s) konkretisieren.
-
-## Protokoll
-
-- Phase 0 gestartet: Plan aktualisiert (E1–E7), Geräteprobe, rustunes im Manifest.
+Je Gerät einzeln ausführen. `~/tunesync-geraetebericht-<Zeit>.json` vor dem Teilen auf persönliche Daten prüfen.
