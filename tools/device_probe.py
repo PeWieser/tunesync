@@ -37,7 +37,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-PROBE_VERSION = "2"
+PROBE_VERSION = "3"
 REDACTED = "<entfernt>"
 
 # Exakte Schlüssel, die persönliche oder eindeutige Gerätedaten enthalten.
@@ -194,6 +194,16 @@ def classify_ios(product_type: str, product_version: str, db_version: Optional[i
     if major is None:
         return {"syncweg": "unbekannt", "hinweis": "iOS-Version nicht lesbar (Gerät gekoppelt und entsperrt?)."}
     if product_type.strip().casefold() == "ipod1,1":
+        if product_version.strip() == "3.1.3":
+            return {
+                "syncweg": "ios_legacy",
+                "referenz_datenbank": "iTunes_Control/iTunes/iTunesCDB",
+                "referenz_pruefsumme": "Hash58",
+                "hinweis": (
+                    "iPod touch 1G mit iOS 3.1.3: Laut ipod-sync-Anleitung iTunesCDB mit Hash58. "
+                    "Referenz, kein Messwert. Nur lesende Diagnose, keine Schreibfreigabe."
+                ),
+            }
         return {
             "syncweg": "ios_legacy",
             "hinweis": (
@@ -202,7 +212,7 @@ def classify_ios(product_type: str, product_version: str, db_version: Optional[i
             ),
         }
     if major >= 26:
-        return {"syncweg": "rustunes", "hinweis": "Nativer Musik-Sync über rustunes; von rustunes ab iOS 26 getestet."}
+        return {"syncweg": "rustunes", "hinweis": "rustunes ab iOS 26 prüfen. Die Version allein belegt keine erfolgreiche Audioübertragung."}
     if major >= 5:
         return {
             "syncweg": "app_dateifreigabe",
