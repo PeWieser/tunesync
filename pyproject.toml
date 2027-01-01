@@ -15,8 +15,14 @@ dependencies = [
     "requests>=2.31.0",
 ]
 
+[project.optional-dependencies]
+web = ["PyQt6>=6.7", "PyQt6-WebEngine>=6.7"]
+
 [project.scripts]
 tunesync = "tunesync.main:main"
 
 [tool.setuptools.packages.find]
 include = ["tunesync*"]
+
+[tool.setuptools.package-data]
+"tunesync.ui" = ["web/*"]
