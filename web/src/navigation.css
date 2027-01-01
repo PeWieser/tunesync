@@ -1,0 +1,38 @@
+.tools {grid-row:1;color:var(--sub);font-size:12.5px}
+.brand,.tools nav,.history,.media-picker,.list-tools {display:flex;align-items:center}
+.brand {font-size:15px;letter-spacing:-.036em;gap:9px;color:var(--ink);font-weight:670}
+.brand svg {background:var(--accent);color:white;border-radius:6px;padding:3px;width:22px;height:22px}
+.tools nav>div {position:relative}
+.tools nav button {padding:5px 10px}
+.tools nav button[aria-expanded=true] {background:var(--hover);color:var(--ink)}
+.tools .menu-popup {z-index:20;position:absolute;top:100%;left:0;min-width:224px;padding:5px;border-radius:8px}
+.menu-popup button {width:100%;justify-content:space-between;gap:22px}
+.menu-popup button:enabled:hover {background:var(--accent);color:white}
+kbd {font:inherit;font-size:11px;opacity:.8;white-space:nowrap}
+.media-picker {height:var(--toolbar-h);padding:0 3px}
+.media-picker .medium {width:100%}
+.media-picker select {height:39px}
+.media-picker+h4 {margin-top:5px}
+h4 button[aria-expanded] {text-transform:uppercase;padding-left:0;gap:6px}
+h4 button[aria-expanded] svg {width:13px;height:13px}
+h4 button[aria-expanded=false] svg {transform:rotate(-90deg)}
+.work {grid-row:2}
+.history button {padding:4px}
+.history svg {width:22px;height:22px}
+.heading h1 {margin-right:auto}
+.heading .search {flex:none}
+.heading .search kbd {padding:1px 4px;border:1px solid var(--rule);border-radius:4px}
+.heading button[aria-current=page] {color:var(--highlight)}
+.list-tools {justify-content:space-between;gap:12px;padding:0 var(--pad) 16px;min-height:48px;color:var(--muted);font-size:12.5px}
+.list-tools>span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.list-tools button {color:var(--ink)}
+.list-tools .primary {color:white}
+.table-scroll th button {padding:0}
+.table-scroll th svg {width:14px;height:14px}
+.table-scroll th:nth-child(6) {text-align:right}
+.table-scroll td:nth-child(5) .actions {gap:2px}
+.table-scroll td:nth-child(5) .actions button {padding:3px}
+.table-scroll td:last-child {padding:0}
+.table-scroll td:last-child button {color:var(--muted)}
+.table-scroll td:last-child button[aria-pressed=true] {color:var(--highlight)}
+@media(max-width:940px){.heading .search{width:172px}.heading .search kbd{display:none}.heading .divider{margin:0 3px}.list-tools .actions{gap:5px}.list-tools .standard,.list-tools .primary{padding:7px 10px}}
