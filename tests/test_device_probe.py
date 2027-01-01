@@ -70,24 +70,28 @@ def test_redact_removes_identifying_values_recursively():
 
 def test_short_udid_never_exposes_full_identifier():
     assert probe.short_udid("0123456789abcdef0123456789abcdef01234567") == "01234567…"
+    assert probe.short_udid("01234567") == probe.REDACTED
+    assert probe.redact({'udid': 'private'})['udid'] == probe.REDACTED
 
 
 def test_classify_ipod_touch_1g_on_iphone_os_3():
-    result = probe.classify_ios("iPod1,1", "3.1.3", 4)
-    assert result["syncweg"] == "libgpod"
-    assert result["pruefsumme"] == "hash72"
+    for version in (None, 2, 3, 4, 5):
+        result = probe.classify_ios("iPod1,1", "3.1.3", version)
+        assert result["syncweg"] == "ios_legacy"
+        assert "pruefsumme" not in result
+        assert "hash72" not in result["hinweis"]
 
 
 def test_classify_unknown_db_version_on_old_ios_stays_libgpod():
-    assert probe.classify_ios("iPod1,1", "3.1.3", None)["syncweg"] == "libgpod"
+    assert probe.classify_ios("iPhone1,2", "3.1.3", None)["syncweg"] == "libgpod"
 
 
 def test_classify_ios4_needs_hashab():
     assert probe.classify_ios("iPhone3,1", "4.3.5", 5)["syncweg"] == "libgpod_hashab"
 
 
-def test_classify_iphone_6s_on_ios15_needs_rustunes_extension():
-    assert probe.classify_ios("iPhone8,1", "15.8.8", None)["syncweg"] == "rustunes_erweiterung"
+def test_classify_iphone_6s_on_ios15_does_not_promise_native_sync():
+    assert probe.classify_ios("iPhone8,1", "15.8.8", None)["syncweg"] == "app_dateifreigabe"
 
 
 def test_classify_current_iphone_uses_rustunes():
@@ -99,8 +103,8 @@ def test_classify_unreadable_version():
 
 
 def test_parse_sysinfo_and_lenient_plist():
-    info = probe.parse_sysinfo("ModelNumStr: MA446\nvisibleBuildID: 0x01118000\n\nkaputt")
-    assert info == {"ModelNumStr": "MA446", "visibleBuildID": "0x01118000"}
+    info = probe.parse_sysinfo("ModelNumStr: MA446\nVisibleBuildID: 0x01118000\n\nkaputt")
+    assert info == {"ModelNumStr": "MA446", "VisibleBuildID": "0x01118000"}
     raw = b"garbage\n<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>DBVersion</key><integer>3</integer></dict></plist>"
     assert probe.load_plist_lenient(raw) == {"DBVersion": 3}
     assert probe.load_plist_lenient(b"no plist here") is None
@@ -113,6 +117,7 @@ def test_build_report_without_devices(monkeypatch, tmp_path):
     assert probe.main(["--output", str(out), "--no-rustunes"]) == 0
     text = out.read_text(encoding="utf-8")
     assert '"geraete": []' in text
+    assert str(out) not in text
 
 
 def test_classic_ipod_probe_reads_sysinfo_and_db(tmp_path):

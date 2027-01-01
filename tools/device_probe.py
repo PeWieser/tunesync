@@ -10,9 +10,9 @@ Sammelt die Angaben, die für die Planung des Gerätesyncs gebraucht werden:
 * Klassische iPods als USB-Massenspeicher: SysInfo, SysInfoExtended und
   iTunesDB-Kopf.
 
-Das Skript schreibt nie auf ein Gerät. Seriennummern, IMEI, Telefonnummern,
-Netzwerkadressen und Gerätenamen werden aus dem Bericht entfernt, die UDID wird
-gekürzt. Es braucht nur die Python-Standardbibliothek und die
+Das Skript schreibt nie auf ein Gerät. Bekannte persönliche Felder werden
+entfernt, die UDID wird gekürzt. Vor dem Teilen auch Werkzeugausgaben prüfen.
+Es braucht nur die Python-Standardbibliothek und die
 libimobiledevice-Werkzeuge (im TuneSync-Flatpak enthalten).
 
 Aufruf:
@@ -37,7 +37,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-PROBE_VERSION = "1"
+PROBE_VERSION = "2"
 REDACTED = "<entfernt>"
 
 # Exakte Schlüssel, die persönliche oder eindeutige Gerätedaten enthalten.
@@ -68,6 +68,7 @@ SENSITIVE_FRAGMENTS = (
     "uniquechipid",
     "dieid",
     "uniquedeviceid",
+    "udid",
     "ecid",
     "certificate",
     "publickey",
@@ -108,7 +109,7 @@ def run(cmd: list[str], timeout: int = 20, binary: bool = False) -> dict[str, An
 
 def short_udid(udid: str) -> str:
     udid = (udid or "").strip()
-    return f"{udid[:8]}…" if len(udid) > 8 else udid
+    return f"{udid[:8]}…" if len(udid) > 8 else REDACTED
 
 
 def _is_sensitive(key: str) -> bool:
@@ -192,14 +193,22 @@ def classify_ios(product_type: str, product_version: str, db_version: Optional[i
     major = parse_major_version(product_version)
     if major is None:
         return {"syncweg": "unbekannt", "hinweis": "iOS-Version nicht lesbar (Gerät gekoppelt und entsperrt?)."}
+    if product_type.strip().casefold() == "ipod1,1":
+        return {
+            "syncweg": "ios_legacy",
+            "hinweis": (
+                "iPod touch 1G: Nur lesende Diagnose. DBVersion und iOS-Version allein belegen "
+                "weder das benötigte Datenbankformat noch eine Schreibfreigabe. Gerätebefund prüfen."
+            ),
+        }
     if major >= 26:
         return {"syncweg": "rustunes", "hinweis": "Nativer Musik-Sync über rustunes; von rustunes ab iOS 26 getestet."}
     if major >= 5:
         return {
-            "syncweg": "rustunes_erweiterung",
+            "syncweg": "app_dateifreigabe",
             "hinweis": (
-                f"iOS {major}: Apples Syncprotokoll (ATC) ist vorhanden, rustunes akzeptiert aber erst iOS 26. "
-                "Nativer Sync braucht eine Erweiterung von rustunes; bis dahin App-Dateifreigabe."
+                f"iOS {major}: rustunes 0.4.0 ist erst ab iOS 26 freigegeben. "
+                "App-Dateifreigabe ist kein Abgleich mit der Musik-App. Nativer Weg noch nicht bestätigt."
             ),
         }
     checksum = CHECKSUM_BY_DBVERSION.get(db_version) if db_version is not None else None
@@ -502,7 +511,7 @@ def summarize(report: dict[str, Any]) -> str:
                 lines.append(f"  iTunesDB: Verfahren {head.get('hashing_scheme', '?')}, hash58 {'ja' if head['hash58_vorhanden'] else 'nein'}")
     lines.append("")
     lines.append(f"Bericht gespeichert: {report.get('_ausgabe', '-')}")
-    lines.append("Bitte diese JSON-Datei an die Entwicklung schicken. Sie enthält keine Seriennummern oder Namen.")
+    lines.append("Bitte den Bericht vor dem Teilen auf persönliche Daten prüfen, besonders Werkzeugausgaben.")
     return "\n".join(lines)
 
 
@@ -519,7 +528,7 @@ def build_report(with_rustunes: bool = True, atc_probe: bool = False) -> dict[st
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="tunesync-device-probe", description="Liest Apple-Geräte nur lesend aus und erstellt einen anonymisierten Bericht.")
+    parser = argparse.ArgumentParser(prog="tunesync-device-probe", description="Liest Apple-Geräte nur lesend aus und erstellt einen Diagnosebericht.")
     parser.add_argument("--output", help="Pfad der JSON-Datei (Standard: ~/tunesync-geraetebericht-<Zeit>.json)")
     parser.add_argument("--no-rustunes", action="store_true", help="rustunes nicht befragen")
     parser.add_argument("--atc-probe", action="store_true", help="Startmeldungen des Syncdienstes über rustunes mitschneiden (10 s)")
@@ -530,9 +539,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out_path = Path(args.output).expanduser() if args.output else Path.home() / f"tunesync-geraetebericht-{stamp}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    report["_ausgabe"] = str(out_path)
     payload = json.dumps(report, indent=2, ensure_ascii=False, default=str)
     out_path.write_text(payload, encoding="utf-8")
+    report["_ausgabe"] = str(out_path)
     print(payload if args.json else summarize(report))
     return 0
 
